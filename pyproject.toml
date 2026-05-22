@@ -11,6 +11,7 @@ requires-python = ">=3.11"
 license = { file = "LICENSE" }
 dependencies = [
     "mss>=9.0",
+    "NodeGraphQt==0.6.44",
     "numpy>=1.26",
     "opencv-python>=4.9",
     "pynput>=1.7",

@@ -16,8 +16,8 @@ from typing import Any
 SCRIPT_VERSION = "1.0"
 DEFAULT_CROP_SIZE = 96
 DEFAULT_THRESHOLD = 0.82
-DEFAULT_TIMEOUT_MS = 5000
-DEFAULT_RETRY_MS = 250
+DEFAULT_TIMEOUT_MS = 2000
+DEFAULT_RETRY_MS = 100
 DEFAULT_SETTINGS = {
     "stop_hotkey": "esc",
     "default_timeout_ms": DEFAULT_TIMEOUT_MS,
@@ -30,6 +30,14 @@ HOTKEY = "hotkey"
 WAIT = "wait"
 WAIT_IMAGE = "wait_image"
 SCROLL = "scroll"
+
+TIMEOUT_NEXT = "next"
+TIMEOUT_STOP = "stop"
+TIMEOUT_RETRY_STEP = "retry_step"
+TIMEOUT_POLICIES = {TIMEOUT_NEXT, TIMEOUT_STOP, TIMEOUT_RETRY_STEP}
+
+EDGE_SUCCESS = "success"
+EDGE_TIMEOUT = "timeout"
 
 MATCH_TEMPLATE = "template"
 MATCH_ORB = "orb"
@@ -103,6 +111,8 @@ class RecordedAction:
     delay_ms: int = 0
     timeout_ms: int = DEFAULT_TIMEOUT_MS
     retry_ms: int = DEFAULT_RETRY_MS
+    timeout_policy: str = TIMEOUT_NEXT
+    timeout_target_index: int | None = None
     anchor_id: str | None = None
     button: str | None = None
     key: str | None = None
@@ -110,7 +120,14 @@ class RecordedAction:
     amount: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {key: value for key, value in asdict(self).items() if value not in (None, [], 0)}
+        data = {}
+        for key, value in asdict(self).items():
+            if value is None or value == []:
+                continue
+            if key == "delay_ms" and value == 0:
+                continue
+            data[key] = value
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RecordedAction:
@@ -119,6 +136,8 @@ class RecordedAction:
             delay_ms=int(data.get("delay_ms", 0)),
             timeout_ms=int(data.get("timeout_ms", DEFAULT_TIMEOUT_MS)),
             retry_ms=int(data.get("retry_ms", DEFAULT_RETRY_MS)),
+            timeout_policy=_normalize_timeout_policy(data.get("timeout_policy")),
+            timeout_target_index=_optional_int(data.get("timeout_target_index")),
             anchor_id=data.get("anchor_id"),
             button=data.get("button"),
             key=data.get("key"),
@@ -133,6 +152,7 @@ class VisualScript:
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     anchors: list[VisualAnchor] = field(default_factory=list)
     actions: list[RecordedAction] = field(default_factory=list)
+    workflow: dict[str, Any] = field(default_factory=lambda: {"nodes": [], "edges": []})
     settings: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_SETTINGS))
 
     def to_dict(self) -> dict[str, Any]:
@@ -141,6 +161,7 @@ class VisualScript:
             "created_at": self.created_at,
             "anchors": [anchor.to_dict() for anchor in self.anchors],
             "actions": [action.to_dict() for action in self.actions],
+            "workflow": self.workflow,
             "settings": self.settings,
         }
 
@@ -153,6 +174,7 @@ class VisualScript:
             created_at=str(data.get("created_at") or datetime.now(UTC).isoformat()),
             anchors=[VisualAnchor.from_dict(item) for item in data.get("anchors", [])],
             actions=[RecordedAction.from_dict(item) for item in data.get("actions", [])],
+            workflow=data.get("workflow") or {"nodes": [], "edges": []},
             settings=settings,
         )
 
@@ -166,6 +188,79 @@ def save_script(script: VisualScript, path: str | Path) -> Path:
 
 def load_script(path: str | Path) -> VisualScript:
     return VisualScript.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+def has_admin_privileges() -> bool:
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def build_linear_workflow(script: VisualScript) -> dict[str, Any]:
+    nodes = []
+    edges = []
+    for index, action in enumerate(script.actions):
+        node_id = action_node_id(index)
+        nodes.append(
+            {
+                "id": node_id,
+                "action_index": index,
+                "name": action_label(action, script.anchors, index),
+                "x": index * 240,
+                "y": 0,
+            }
+        )
+        if index + 1 < len(script.actions):
+            edges.append(
+                {
+                    "source": node_id,
+                    "target": action_node_id(index + 1),
+                    "kind": EDGE_SUCCESS,
+                }
+            )
+        if action.timeout_policy == TIMEOUT_RETRY_STEP and action.timeout_target_index is not None:
+            edges.append(
+                {
+                    "source": node_id,
+                    "target": action_node_id(action.timeout_target_index),
+                    "kind": EDGE_TIMEOUT,
+                }
+            )
+    return {"nodes": nodes, "edges": edges}
+
+
+def action_node_id(index: int) -> str:
+    return f"action_{index + 1}"
+
+
+def action_label(
+    action: RecordedAction,
+    anchors: list[VisualAnchor],
+    index: int,
+) -> str:
+    prefix = f"{index + 1}. {action.type}"
+    if action.anchor_id:
+        anchor_name = anchor_display_name(action.anchor_id, anchors)
+        return f"{prefix}: {anchor_name}"
+    if action.key:
+        return f"{prefix}: {action.key}"
+    if action.keys:
+        return f"{prefix}: {'+'.join(action.keys)}"
+    if action.amount is not None:
+        return f"{prefix}: {action.amount}"
+    return prefix
+
+
+def anchor_display_name(anchor_id: str, anchors: list[VisualAnchor]) -> str:
+    for anchor in anchors:
+        if anchor.id == anchor_id:
+            return anchor.name or anchor.id
+    return anchor_id
 
 
 def copy_project_assets(
@@ -463,44 +558,88 @@ def playback_script(
     stop_listener = _start_stop_listener(local_stop, script.settings.get("stop_hotkey", "esc"))
     anchors = {anchor.id: anchor for anchor in script.anchors}
     try:
-        for index, action in enumerate(script.actions, start=1):
+        index = 0
+        executed_steps = 0
+        max_steps = max(1000, len(script.actions) * 100)
+        while index < len(script.actions):
+            executed_steps += 1
+            if executed_steps > max_steps:
+                raise PlaybackError("Playback stopped because the workflow appears to be looping.")
+            action = script.actions[index]
+            step_number = index + 1
             _raise_if_stopped(local_stop)
             if action.delay_ms > 0:
                 _sleep_ms(action.delay_ms, local_stop)
             if action.type == WAIT:
                 _sleep_ms(action.timeout_ms, local_stop)
+                index += 1
             elif action.type == PRESS_KEY and action.key:
-                _log(on_log, f"{index}: press {action.key}")
+                _log(on_log, f"{step_number}: press {action.key}")
                 if not dry_run:
                     controller.press_key(action.key)
+                index += 1
             elif action.type == HOTKEY and action.keys:
-                _log(on_log, f"{index}: hotkey {'+'.join(action.keys)}")
+                _log(on_log, f"{step_number}: hotkey {'+'.join(action.keys)}")
                 if not dry_run:
                     controller.hotkey(action.keys)
+                index += 1
             elif action.type == SCROLL:
                 amount = int(action.amount or 0)
-                _log(on_log, f"{index}: scroll {amount}")
+                _log(on_log, f"{step_number}: scroll {amount}")
                 if not dry_run:
                     controller.scroll(amount)
+                index += 1
             elif action.type in {CLICK_ANCHOR, WAIT_IMAGE}:
                 if action.anchor_id is None or action.anchor_id not in anchors:
-                    raise PlaybackError(f"Action {index} references a missing anchor.")
-                point = _wait_for_anchor(
-                    anchors[action.anchor_id],
-                    action.timeout_ms,
-                    action.retry_ms,
-                    screen_provider,
-                    project_dir,
-                    local_stop,
-                )
-                _log(on_log, f"{index}: found anchor at {point}")
+                    raise PlaybackError(f"Action {step_number} references a missing anchor.")
+                try:
+                    point = _wait_for_anchor(
+                        anchors[action.anchor_id],
+                        action.timeout_ms,
+                        action.retry_ms,
+                        screen_provider,
+                        project_dir,
+                        local_stop,
+                    )
+                except PlaybackError as exc:
+                    index = _next_index_after_timeout(
+                        index,
+                        action,
+                        len(script.actions),
+                        on_log,
+                        exc,
+                    )
+                    continue
+                _log(on_log, f"{step_number}: found anchor at {point}")
                 if action.type == CLICK_ANCHOR and not dry_run:
                     controller.click(point, action.button or "left")
+                index += 1
             else:
                 raise PlaybackError(f"Unsupported action type: {action.type}")
     finally:
         if stop_listener is not None:
             stop_listener.stop()
+
+
+def _next_index_after_timeout(
+    current_index: int,
+    action: RecordedAction,
+    action_count: int,
+    on_log: Callable[[str], None] | None,
+    error: PlaybackError,
+) -> int:
+    policy = _normalize_timeout_policy(action.timeout_policy)
+    if policy == TIMEOUT_STOP:
+        raise error
+    if policy == TIMEOUT_RETRY_STEP:
+        target = action.timeout_target_index
+        if target is None or target < 0 or target >= action_count:
+            message = f"Invalid timeout target step for action {current_index + 1}."
+            raise PlaybackError(message) from error
+        _log(on_log, f"{current_index + 1}: timeout, jumping to step {target + 1}.")
+        return target
+    _log(on_log, f"{current_index + 1}: timeout, continuing to next step.")
+    return current_index + 1
 
 
 class InputController:
@@ -1263,6 +1402,17 @@ def _float_pair(value: Any, fallback: tuple[float, float]) -> tuple[float, float
     if not value:
         return fallback
     return (float(value[0]), float(value[1]))
+
+
+def _optional_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    return int(value)
+
+
+def _normalize_timeout_policy(value: Any) -> str:
+    policy = str(value or TIMEOUT_NEXT)
+    return policy if policy in TIMEOUT_POLICIES else TIMEOUT_NEXT
 
 
 def _safe_file_stem(raw_value: str) -> str:

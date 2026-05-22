@@ -57,6 +57,18 @@ wheels = [
 ]
 
 [[package]]
+name = "nodegraphqt"
+version = "0.6.44"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "qt-py" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/57/23/4966003f70f6bc18cba62ae7b484d84cb0cb669c6e5992778671c1ea758a/nodegraphqt-0.6.44.tar.gz", hash = "sha256:d905a8c100da5f45dc403d2701c09ed2e4c13bcdc3a21b0da5e8f0f5ceedaeaa", size = 116669, upload-time = "2026-02-04T22:53:18.655Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c5/d7/deb8ddfbe1df5710407acb4f4d4e679845841c78924cd67ee3a4e428b418/nodegraphqt-0.6.44-py3-none-any.whl", hash = "sha256:2ea4bcef7ac73827bd52d7c1bd9120e886cfb8395b187f3dd471244790dd8cb3", size = 141312, upload-time = "2026-02-04T22:53:16.909Z" },
+]
+
+[[package]]
 name = "numpy"
 version = "2.4.6"
 source = { registry = "https://pypi.org/simple" }
@@ -420,6 +432,18 @@ wheels = [
 ]
 
 [[package]]
+name = "qt-py"
+version = "2.0.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "types-pyside6" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c6/b4/f6cc8c7e4041c4b3a2f49808233297e547fe97073cf6824f4394960d416e/qt_py-2.0.4.tar.gz", hash = "sha256:8a55a8b588a67d1396f003f044907267ef20fb42840d148c7eb01d71c580ccf3", size = 63939, upload-time = "2026-03-28T00:43:51.7Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/bd/a7/4b405267a122daa482ed79a6bcf00e82f07a844871f3a36b8bc85570120f/qt_py-2.0.4-py3-none-any.whl", hash = "sha256:4a619a808636a90a4ccc77e6749f294f7ababba5cb45942d6d072420d2ed4cac", size = 46140, upload-time = "2026-03-28T00:43:50.004Z" },
+]
+
+[[package]]
 name = "ruff"
 version = "0.15.14"
 source = { registry = "https://pypi.org/simple" }
@@ -475,11 +499,20 @@ wheels = [
 ]
 
 [[package]]
+name = "types-pyside6"
+version = "6.10.1.1"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/dd/89/ebea68732d692df588cc3f5308bd341c0431f4acf70f39e3680089a83222/types_pyside6-6.10.1.1-py2.py3-none-any.whl", hash = "sha256:30ff49550c8f40e0606d70f9fbcf1f0c4b688d896df38f4f6a6912c231cbfa16", size = 590032, upload-time = "2026-01-30T15:53:10.556Z" },
+]
+
+[[package]]
 name = "war3-tool"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "mss" },
+    { name = "nodegraphqt" },
     { name = "numpy" },
     { name = "opencv-python" },
     { name = "pynput" },
@@ -496,6 +529,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "mss", specifier = ">=9.0" },
+    { name = "nodegraphqt", specifier = "==0.6.44" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-python", specifier = ">=4.9" },
     { name = "pyinstaller", marker = "extra == 'dev'", specifier = ">=6.0" },

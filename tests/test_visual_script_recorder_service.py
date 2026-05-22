@@ -7,16 +7,21 @@ import pytest
 from war3_tool.tools.visual_script_recorder.service import (
     CLICK_ANCHOR,
     MATCH_TEMPLATE,
+    TIMEOUT_RETRY_STEP,
+    TIMEOUT_STOP,
+    PlaybackError,
     RecordedAction,
     ScreenFrame,
     VisualAnchor,
     VisualScript,
+    build_linear_workflow,
     click_point_from_match,
     crop_around_point,
     dry_run_script,
     load_script,
     match_orb,
     match_template,
+    playback_script,
     point_in_regions,
     save_script,
 )
@@ -44,7 +49,16 @@ def test_visual_script_json_round_trip(workspace_tmp_path: Path) -> None:
                 threshold=0.9,
             )
         ],
-        actions=[RecordedAction(type=CLICK_ANCHOR, anchor_id="a1", delay_ms=120)],
+        actions=[
+            RecordedAction(
+                type=CLICK_ANCHOR,
+                anchor_id="a1",
+                delay_ms=120,
+                timeout_policy=TIMEOUT_RETRY_STEP,
+                timeout_target_index=0,
+            )
+        ],
+        workflow={"nodes": [{"id": "action_1", "action_index": 0}], "edges": []},
     )
 
     path = save_script(script, workspace_tmp_path / "demo.war3vrec.json")
@@ -54,6 +68,28 @@ def test_visual_script_json_round_trip(workspace_tmp_path: Path) -> None:
     assert loaded.anchors[0].crop_size == (96, 80)
     assert loaded.anchors[0].click_offset_ratio == (0.25, 0.75)
     assert loaded.actions[0].type == CLICK_ANCHOR
+    assert loaded.actions[0].timeout_policy == TIMEOUT_RETRY_STEP
+    assert loaded.actions[0].timeout_target_index == 0
+    assert loaded.workflow["nodes"][0]["id"] == "action_1"
+
+
+def test_build_linear_workflow_uses_anchor_alias() -> None:
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="a1",
+                name="确认按钮",
+                image_path="anchors/ok.png",
+                crop_size=(10, 10),
+                click_offset_ratio=(0.5, 0.5),
+            )
+        ],
+        actions=[RecordedAction(type=CLICK_ANCHOR, anchor_id="a1")],
+    )
+
+    workflow = build_linear_workflow(script)
+
+    assert workflow["nodes"][0]["name"] == "1. click_anchor: 确认按钮"
 
 
 def test_click_offset_ratio_round_trip() -> None:
@@ -175,3 +211,100 @@ def test_dry_run_resolves_click_anchor(workspace_tmp_path: Path) -> None:
             "message": "",
         }
     ]
+
+
+class _FakeInputController:
+    def __init__(self) -> None:
+        self.pressed: list[str] = []
+
+    def press_key(self, key: str) -> None:
+        self.pressed.append(key)
+
+    def hotkey(self, keys: list[str]) -> None:
+        self.pressed.append("+".join(keys))
+
+    def click(self, point: tuple[int, int], button: str = "left") -> None:
+        self.pressed.append(f"{button}@{point}")
+
+    def scroll(self, amount: int) -> None:
+        self.pressed.append(f"scroll:{amount}")
+
+
+def _timeout_script(workspace_tmp_path: Path, timeout_policy: str) -> VisualScript:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir(exist_ok=True)
+    template = np.full((20, 20, 3), 255, dtype=np.uint8)
+    cv2.imwrite(str(anchors_dir / "missing.png"), template)
+    target_index = 1 if timeout_policy == TIMEOUT_RETRY_STEP else None
+    return VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="missing",
+                name="Missing",
+                image_path="anchors/missing.png",
+                crop_size=(20, 20),
+                click_offset_ratio=(0.5, 0.5),
+                match_method=MATCH_TEMPLATE,
+                threshold=0.99,
+            )
+        ],
+        actions=[
+            RecordedAction(
+                type=CLICK_ANCHOR,
+                anchor_id="missing",
+                timeout_ms=1,
+                retry_ms=1,
+                timeout_policy=timeout_policy,
+                timeout_target_index=target_index,
+            ),
+            RecordedAction(type="press_key", key="x"),
+        ],
+    )
+
+
+def test_playback_timeout_defaults_to_next(workspace_tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    controller = _FakeInputController()
+    screen = ScreenFrame(np.zeros((80, 80, 3), dtype=np.uint8))
+
+    playback_script(
+        _timeout_script(workspace_tmp_path, "next"),
+        project_dir=workspace_tmp_path,
+        screen_provider=lambda: screen,
+        input_controller=controller,
+    )
+
+    assert controller.pressed == ["x"]
+
+
+def test_playback_timeout_can_stop(workspace_tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    controller = _FakeInputController()
+    screen = ScreenFrame(np.zeros((80, 80, 3), dtype=np.uint8))
+
+    with pytest.raises(PlaybackError):
+        playback_script(
+            _timeout_script(workspace_tmp_path, TIMEOUT_STOP),
+            project_dir=workspace_tmp_path,
+            screen_provider=lambda: screen,
+            input_controller=controller,
+        )
+
+    assert controller.pressed == []
+
+
+def test_playback_timeout_can_jump_to_step(workspace_tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    controller = _FakeInputController()
+    screen = ScreenFrame(np.zeros((80, 80, 3), dtype=np.uint8))
+
+    playback_script(
+        _timeout_script(workspace_tmp_path, TIMEOUT_RETRY_STEP),
+        project_dir=workspace_tmp_path,
+        screen_provider=lambda: screen,
+        input_controller=controller,
+    )
+
+    assert controller.pressed == ["x"]

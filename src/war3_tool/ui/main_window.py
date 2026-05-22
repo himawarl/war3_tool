@@ -59,19 +59,13 @@ class MainWindow(QMainWindow):
         sidebar_layout.addWidget(title)
         # sidebar_layout.addWidget(subtitle)
         sidebar_layout.addWidget(self._nav, 1)
+        sidebar_layout.addWidget(self._theme_toggle)
 
         content = QFrame()
         content.setObjectName("content")
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(24, 24, 24, 24)
         content_layout.setSpacing(14)
-
-        toolbar_layout = QHBoxLayout()
-        toolbar_layout.setContentsMargins(0, 0, 0, 0)
-        toolbar_layout.addStretch(1)
-        toolbar_layout.addWidget(self._theme_toggle)
-
-        content_layout.addLayout(toolbar_layout)
         content_layout.addWidget(self._stack)
 
         root_layout.addWidget(sidebar, 0)
