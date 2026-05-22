@@ -5,17 +5,20 @@ import threading
 import uuid
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from NodeGraphQt import BaseNode, NodeGraph
 from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal, Slot
-from PySide6.QtGui import QCloseEvent, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QCloseEvent, QColor, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -28,6 +31,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -36,11 +40,19 @@ from war3_tool.tools.visual_script_recorder.service import (
     DEFAULT_CROP_SIZE,
     DEFAULT_THRESHOLD,
     DEFAULT_TIMEOUT_MS,
+    EDGE_DONE,
+    EDGE_FALSE,
+    EDGE_NOT_FOUND,
     EDGE_SUCCESS,
     EDGE_TIMEOUT,
     MATCH_ORB,
     MATCH_TEMPLATE,
     MATCH_TEMPLATE_ORB,
+    NODE_END,
+    NODE_START,
+    PARAM_BOOL,
+    PARAM_NUMBER,
+    PARAM_STRING,
     TIMEOUT_NEXT,
     TIMEOUT_RETRY_STEP,
     TIMEOUT_STOP,
@@ -48,8 +60,11 @@ from war3_tool.tools.visual_script_recorder.service import (
     PlaybackStoppedError,
     RecordedAction,
     RecorderSession,
+    RuntimeParameter,
+    RuntimeParameterPreset,
     VisualAnchor,
     VisualScript,
+    WorkflowSubflow,
     action_label,
     action_node_id,
     anchor_display_name,
@@ -64,6 +79,7 @@ from war3_tool.tools.visual_script_recorder.service import (
     playback_script,
     resolve_anchor_image_path,
     save_script,
+    validate_visual_script,
 )
 
 START_RECORDING_HOTKEY = "<ctrl>+<alt>+r"
@@ -97,6 +113,10 @@ class _WorkflowConditionNode(BaseNode):
         self.add_output("true")
         self.add_output("false")
         self.create_property("node_kind", "condition")
+        self.create_property("source_type", "parameter")
+        self.create_property("source_name", "")
+        self.create_property("operator", "truthy")
+        self.create_property("value", "")
 
 
 class _WorkflowStartNode(BaseNode):
@@ -128,6 +148,7 @@ class _WorkflowWaitNode(BaseNode):
         self.add_input("in")
         self.add_output("next")
         self.create_property("node_kind", "wait")
+        self.create_property("wait_ms", DEFAULT_TIMEOUT_MS)
 
 
 class _WorkflowImageConditionNode(BaseNode):
@@ -142,6 +163,8 @@ class _WorkflowImageConditionNode(BaseNode):
         self.add_output("timeout")
         self.create_property("node_kind", "image_condition")
         self.create_property("anchor_id", "")
+        self.create_property("timeout_ms", DEFAULT_TIMEOUT_MS)
+        self.create_property("retry_ms", 100)
 
 
 class _WorkflowLoopNode(BaseNode):
@@ -151,9 +174,13 @@ class _WorkflowLoopNode(BaseNode):
     def __init__(self) -> None:
         super().__init__()
         self.add_input("in")
-        self.add_output("body")
+        self.add_output("true")
         self.add_output("done")
         self.create_property("node_kind", "loop")
+        self.create_property("source_type", "variable")
+        self.create_property("source_name", "")
+        self.create_property("operator", "truthy")
+        self.create_property("value", "")
 
 
 class _WorkflowMergeNode(BaseNode):
@@ -168,6 +195,33 @@ class _WorkflowMergeNode(BaseNode):
         self.create_property("node_kind", "merge")
 
 
+class _WorkflowSubflowNode(BaseNode):
+    __identifier__ = "war3.visual_workflow"
+    NODE_NAME = "Subflow"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.add_input("in")
+        self.add_output("success")
+        self.create_property("node_kind", "subflow")
+        self.create_property("subflow_id", "")
+
+
+class _WorkflowSetVariableNode(BaseNode):
+    __identifier__ = "war3.visual_workflow"
+    NODE_NAME = "Set Variable"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.add_input("in")
+        self.add_output("next")
+        self.create_property("node_kind", "set_variable")
+        self.create_property("variable_name", "")
+        self.create_property("source_type", "literal")
+        self.create_property("source_name", "")
+        self.create_property("value", "")
+
+
 WORKFLOW_NODE_TYPES = {
     "start": ("war3.visual_workflow._WorkflowStartNode", "开始"),
     "end": ("war3.visual_workflow._WorkflowEndNode", "结束"),
@@ -177,11 +231,27 @@ WORKFLOW_NODE_TYPES = {
     "wait": ("war3.visual_workflow._WorkflowWaitNode", "等待"),
     "loop": ("war3.visual_workflow._WorkflowLoopNode", "循环"),
     "merge": ("war3.visual_workflow._WorkflowMergeNode", "合流"),
+    "subflow": ("war3.visual_workflow._WorkflowSubflowNode", "Subflow"),
+    "set_variable": ("war3.visual_workflow._WorkflowSetVariableNode", "Set Variable"),
 }
+
+WORKFLOW_NODE_PROPERTIES = (
+    "anchor_id",
+    "timeout_ms",
+    "retry_ms",
+    "source_type",
+    "source_name",
+    "operator",
+    "value",
+    "wait_ms",
+    "subflow_id",
+    "variable_name",
+)
 
 
 class _PlaybackThread(QThread):
     log = Signal(str)
+    marker = Signal(dict)
     failed = Signal(str)
     completed = Signal()
 
@@ -190,11 +260,13 @@ class _PlaybackThread(QThread):
         script: VisualScript,
         project_dir: Path,
         stop_event: threading.Event,
+        runtime_parameters: dict[str, object] | None = None,
     ) -> None:
         super().__init__()
         self._script = script
         self._project_dir = project_dir
         self._stop_event = stop_event
+        self._runtime_parameters = runtime_parameters
 
     def run(self) -> None:
         try:
@@ -203,10 +275,51 @@ class _PlaybackThread(QThread):
                 project_dir=self._project_dir,
                 stop_event=self._stop_event,
                 on_log=self.log.emit,
+                on_event=self.marker.emit,
+                runtime_parameters=self._runtime_parameters,
             )
         except PlaybackStoppedError:
             self.log.emit("回放已停止。")
         except Exception as exc:  # noqa: BLE001 - surface runtime playback failures to UI.
+            self.failed.emit(str(exc))
+        else:
+            self.completed.emit()
+
+
+class _WorkflowDebugThread(QThread):
+    log = Signal(str)
+    event = Signal(dict)
+    failed = Signal(str)
+    completed = Signal()
+
+    def __init__(
+        self,
+        script: VisualScript,
+        project_dir: Path,
+        stop_event: threading.Event,
+        runtime_parameters: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__()
+        self._script = script
+        self._project_dir = project_dir
+        self._stop_event = stop_event
+        self._runtime_parameters = runtime_parameters
+
+    def run(self) -> None:
+        try:
+            playback_script(
+                self._script,
+                project_dir=self._project_dir,
+                screen_provider=capture_screen,
+                stop_event=self._stop_event,
+                on_log=self.log.emit,
+                on_event=self.event.emit,
+                dry_run=True,
+                runtime_parameters=self._runtime_parameters,
+            )
+        except PlaybackStoppedError:
+            self.log.emit("调试已停止。")
+        except Exception as exc:  # noqa: BLE001 - surface debug failures to UI.
             self.failed.emit(str(exc))
         else:
             self.completed.emit()
@@ -331,6 +444,524 @@ class _ImagePreviewWidget(QWidget):
         super().mousePressEvent(event)
 
 
+class _RecognitionOverlay(QWidget):
+    def __init__(self) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowStaysOnTopHint,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._markers: list[dict[str, Any]] = []
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self.hide)
+
+    def show_markers(self, markers: list[dict[str, Any]], *, timeout_ms: int = 1400) -> None:
+        self._markers = list(markers)
+        if not self._markers:
+            self.hide()
+            return
+        screen = QApplication.primaryScreen()
+        geometry = screen.virtualGeometry() if screen is not None else self.geometry()
+        self.setGeometry(geometry)
+        self.show()
+        self.raise_()
+        self.update()
+        self._hide_timer.start(timeout_ms)
+
+    def clear_markers(self) -> None:
+        self._markers.clear()
+        self.hide()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt override name.
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        for marker in self._markers:
+            color = QColor("#22c55e" if marker.get("ok") else "#ef4444")
+            painter.setPen(QPen(color, 3))
+            bbox = marker.get("bbox")
+            click_point = marker.get("click_point")
+            if bbox:
+                painter.drawRect(*bbox)
+            if click_point:
+                x, y = click_point
+                painter.drawEllipse(x - 8, y - 8, 16, 16)
+                painter.drawLine(x - 12, y, x + 12, y)
+                painter.drawLine(x, y - 12, x, y + 12)
+            label = marker.get("anchor_name") or marker.get("label") or ""
+            confidence = marker.get("confidence")
+            if isinstance(confidence, (int, float)):
+                label = f"{label} {confidence:.2f}".strip()
+            if label:
+                text_x = bbox[0] if bbox else click_point[0] if click_point else 24
+                text_y = max(24, (bbox[1] if bbox else click_point[1] if click_point else 24) - 10)
+                painter.drawText(text_x, text_y, label)
+        painter.end()
+        super().paintEvent(event)
+
+
+class _RuntimeParameterDialog(QDialog):
+    def __init__(
+        self,
+        parameters: list[RuntimeParameter],
+        presets: list[RuntimeParameterPreset] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("运行参数")
+        self._parameters = parameters
+        self._presets = presets or []
+        self._editors: dict[str, QWidget] = {}
+
+        layout = QVBoxLayout(self)
+        self._preset_selector = QComboBox()
+        self._preset_selector.addItem("Manual", "")
+        for preset in self._presets:
+            self._preset_selector.addItem(preset.name, preset.id)
+        layout.addWidget(QLabel("Preset"))
+        layout.addWidget(self._preset_selector)
+        form = QFormLayout()
+        for parameter in parameters:
+            editor = self._create_editor(parameter)
+            self._editors[parameter.id] = editor
+            form.addRow(parameter.name, editor)
+        layout.addLayout(form)
+        self._preset_selector.currentIndexChanged.connect(self._apply_selected_preset)
+
+        button_row = QHBoxLayout()
+        ok_button = QPushButton("开始回放")
+        cancel_button = QPushButton("取消")
+        ok_button.clicked.connect(self.accept)
+        cancel_button.clicked.connect(self.reject)
+        button_row.addStretch(1)
+        button_row.addWidget(cancel_button)
+        button_row.addWidget(ok_button)
+        layout.addLayout(button_row)
+
+    def values(self) -> dict[str, Any]:
+        values = {}
+        for parameter in self._parameters:
+            editor = self._editors[parameter.id]
+            if parameter.type == PARAM_BOOL and isinstance(editor, QCheckBox):
+                values[parameter.id] = editor.isChecked()
+            elif parameter.type == PARAM_NUMBER and isinstance(editor, QDoubleSpinBox):
+                values[parameter.id] = editor.value()
+            elif isinstance(editor, QComboBox):
+                values[parameter.id] = editor.currentText()
+            elif isinstance(editor, QLineEdit):
+                values[parameter.id] = editor.text()
+        return values
+
+    def _create_editor(self, parameter: RuntimeParameter) -> QWidget:
+        if parameter.type == PARAM_BOOL:
+            editor = QCheckBox()
+            editor.setChecked(bool(parameter.default))
+            return editor
+        if parameter.type == PARAM_NUMBER:
+            editor = QDoubleSpinBox()
+            editor.setRange(-1_000_000, 1_000_000)
+            editor.setDecimals(2)
+            editor.setValue(float(parameter.default or 0))
+            return editor
+        if parameter.options:
+            editor = QComboBox()
+            editor.addItems(parameter.options)
+            default_text = str(parameter.default or "")
+            index = editor.findText(default_text)
+            editor.setCurrentIndex(max(0, index))
+            return editor
+        editor = QLineEdit(str(parameter.default or ""))
+        return editor
+
+    def _apply_selected_preset(self) -> None:
+        preset_id = self._preset_selector.currentData()
+        if not preset_id:
+            return
+        preset = next((item for item in self._presets if item.id == preset_id), None)
+        if preset is None:
+            return
+        for parameter in self._parameters:
+            if parameter.id not in preset.values:
+                continue
+            editor = self._editors[parameter.id]
+            value = preset.values[parameter.id]
+            if parameter.type == PARAM_BOOL and isinstance(editor, QCheckBox):
+                editor.setChecked(bool(value))
+            elif parameter.type == PARAM_NUMBER and isinstance(editor, QDoubleSpinBox):
+                editor.setValue(float(value or 0))
+            elif isinstance(editor, QComboBox):
+                index = editor.findText(str(value))
+                editor.setCurrentIndex(max(0, index))
+            elif isinstance(editor, QLineEdit):
+                editor.setText(str(value))
+
+
+class _ParameterManagerDialog(QDialog):
+    def __init__(self, script: VisualScript, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Parameters")
+        self.resize(760, 560)
+        self._script = script
+        self._current_preset_editors: dict[str, QWidget] = {}
+
+        self._tabs = QTabWidget()
+        self._parameter_list = QListWidget()
+        self._parameter_id = QLineEdit()
+        self._parameter_name = QLineEdit()
+        self._parameter_type = QComboBox()
+        self._parameter_type.addItems([PARAM_BOOL, PARAM_STRING, PARAM_NUMBER])
+        self._parameter_default = QLineEdit()
+        self._parameter_options = QLineEdit()
+        self._parameter_description = QLineEdit()
+        self._parameter_add = QPushButton("Add Parameter")
+        self._parameter_apply = QPushButton("Apply Parameter")
+        self._parameter_delete = QPushButton("Delete Parameter")
+
+        self._preset_list = QListWidget()
+        self._preset_name = QLineEdit()
+        self._preset_form_host = QWidget()
+        self._preset_form_layout = QFormLayout(self._preset_form_host)
+        self._preset_add = QPushButton("Add Preset")
+        self._preset_apply = QPushButton("Apply Preset")
+        self._preset_delete = QPushButton("Delete Preset")
+        self._close_button = QPushButton("Close")
+
+        root_layout = QVBoxLayout(self)
+        root_layout.addWidget(self._tabs)
+        root_layout.addWidget(self._close_button)
+
+        self._build_parameter_tab()
+        self._build_preset_tab()
+        self._connect_signals()
+        self._refresh_parameters()
+        self._refresh_presets()
+
+    def _build_parameter_tab(self) -> None:
+        page = QWidget()
+        layout = QHBoxLayout(page)
+        layout.addWidget(self._parameter_list, 1)
+        form_col = QVBoxLayout()
+        form = QFormLayout()
+        form.addRow("Id", self._parameter_id)
+        form.addRow("Name", self._parameter_name)
+        form.addRow("Type", self._parameter_type)
+        form.addRow("Default", self._parameter_default)
+        form.addRow("Options", self._parameter_options)
+        form.addRow("Description", self._parameter_description)
+        form_col.addLayout(form)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self._parameter_add)
+        buttons.addWidget(self._parameter_apply)
+        buttons.addWidget(self._parameter_delete)
+        form_col.addLayout(buttons)
+        form_col.addStretch(1)
+        layout.addLayout(form_col, 1)
+        self._tabs.addTab(page, "Parameters")
+
+    def _build_preset_tab(self) -> None:
+        page = QWidget()
+        layout = QHBoxLayout(page)
+        layout.addWidget(self._preset_list, 1)
+        form_col = QVBoxLayout()
+        form = QFormLayout()
+        form.addRow("Name", self._preset_name)
+        form_col.addLayout(form)
+        form_col.addWidget(self._preset_form_host)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self._preset_add)
+        buttons.addWidget(self._preset_apply)
+        buttons.addWidget(self._preset_delete)
+        form_col.addLayout(buttons)
+        form_col.addStretch(1)
+        layout.addLayout(form_col, 1)
+        self._tabs.addTab(page, "Presets")
+
+    def _connect_signals(self) -> None:
+        self._parameter_list.currentRowChanged.connect(self._load_parameter)
+        self._preset_list.currentRowChanged.connect(self._load_preset)
+        self._parameter_add.clicked.connect(self._add_parameter)
+        self._parameter_apply.clicked.connect(self._apply_parameter)
+        self._parameter_delete.clicked.connect(self._delete_parameter)
+        self._preset_add.clicked.connect(self._add_preset)
+        self._preset_apply.clicked.connect(self._apply_preset)
+        self._preset_delete.clicked.connect(self._delete_preset)
+        self._close_button.clicked.connect(self.accept)
+
+    def _refresh_parameters(self) -> None:
+        self._parameter_list.blockSignals(True)
+        self._parameter_list.clear()
+        for parameter in self._script.parameters:
+            self._parameter_list.addItem(f"{parameter.name} ({parameter.id})")
+        self._parameter_list.blockSignals(False)
+        if self._script.parameters:
+            self._parameter_list.setCurrentRow(0)
+        else:
+            self._load_parameter(-1)
+        self._rebuild_preset_form()
+
+    def _refresh_presets(self) -> None:
+        self._preset_list.blockSignals(True)
+        self._preset_list.clear()
+        for preset in self._script.parameter_presets:
+            self._preset_list.addItem(preset.name)
+        self._preset_list.blockSignals(False)
+        if self._script.parameter_presets:
+            self._preset_list.setCurrentRow(0)
+        else:
+            self._load_preset(-1)
+
+    def _load_parameter(self, row: int) -> None:
+        if row < 0 or row >= len(self._script.parameters):
+            self._parameter_id.clear()
+            self._parameter_name.clear()
+            self._parameter_type.setCurrentText(PARAM_BOOL)
+            self._parameter_default.clear()
+            self._parameter_options.clear()
+            self._parameter_description.clear()
+            return
+        parameter = self._script.parameters[row]
+        self._parameter_id.setText(parameter.id)
+        self._parameter_name.setText(parameter.name)
+        self._parameter_type.setCurrentText(parameter.type)
+        self._parameter_default.setText(str(parameter.default))
+        self._parameter_options.setText(",".join(parameter.options))
+        self._parameter_description.setText(parameter.description)
+
+    def _load_preset(self, row: int) -> None:
+        self._rebuild_preset_form()
+        if row < 0 or row >= len(self._script.parameter_presets):
+            self._preset_name.clear()
+            return
+        preset = self._script.parameter_presets[row]
+        self._preset_name.setText(preset.name)
+        for parameter in self._script.parameters:
+            if parameter.id not in self._current_preset_editors:
+                continue
+            value = preset.values.get(parameter.id, parameter.default)
+            editor = self._current_preset_editors[parameter.id]
+            if parameter.type == PARAM_BOOL and isinstance(editor, QCheckBox):
+                editor.setChecked(bool(value))
+            elif parameter.type == PARAM_NUMBER and isinstance(editor, QDoubleSpinBox):
+                editor.setValue(float(value or 0))
+            elif isinstance(editor, QLineEdit):
+                editor.setText(str(value or ""))
+
+    def _rebuild_preset_form(self) -> None:
+        while self._preset_form_layout.rowCount():
+            self._preset_form_layout.removeRow(0)
+        self._current_preset_editors = {}
+        for parameter in self._script.parameters:
+            if parameter.type == PARAM_BOOL:
+                editor = QCheckBox()
+                editor.setChecked(bool(parameter.default))
+            elif parameter.type == PARAM_NUMBER:
+                editor = QDoubleSpinBox()
+                editor.setRange(-1_000_000, 1_000_000)
+                editor.setDecimals(2)
+                editor.setValue(float(parameter.default or 0))
+            else:
+                editor = QLineEdit(str(parameter.default or ""))
+            self._current_preset_editors[parameter.id] = editor
+            self._preset_form_layout.addRow(parameter.name, editor)
+
+    def _add_parameter(self) -> None:
+        index = len(self._script.parameters) + 1
+        parameter = RuntimeParameter(
+            id=f"param_{index}",
+            name=f"Parameter {index}",
+            type=PARAM_BOOL,
+            default=False,
+        )
+        self._script.parameters.append(parameter)
+        self._refresh_parameters()
+        self._parameter_list.setCurrentRow(len(self._script.parameters) - 1)
+
+    def _apply_parameter(self) -> None:
+        row = self._parameter_list.currentRow()
+        if row < 0 or row >= len(self._script.parameters):
+            return
+        parameter = self._script.parameters[row]
+        parameter.id = self._parameter_id.text().strip() or parameter.id
+        parameter.name = self._parameter_name.text().strip() or parameter.name
+        parameter.type = self._parameter_type.currentText()
+        parameter.default = self._parse_parameter_default(
+            parameter.type,
+            self._parameter_default.text(),
+        )
+        parameter.options = [
+            item.strip() for item in self._parameter_options.text().split(",") if item.strip()
+        ]
+        parameter.description = self._parameter_description.text().strip()
+        self._refresh_parameters()
+        self._refresh_presets()
+
+    def _delete_parameter(self) -> None:
+        row = self._parameter_list.currentRow()
+        if row < 0 or row >= len(self._script.parameters):
+            return
+        parameter_id = self._script.parameters[row].id
+        del self._script.parameters[row]
+        for preset in self._script.parameter_presets:
+            preset.values.pop(parameter_id, None)
+        self._refresh_parameters()
+        self._refresh_presets()
+
+    def _add_preset(self) -> None:
+        index = len(self._script.parameter_presets) + 1
+        values = {parameter.id: parameter.default for parameter in self._script.parameters}
+        preset = RuntimeParameterPreset(
+            id=f"preset_{index}",
+            name=f"Preset {index}",
+            values=values,
+        )
+        self._script.parameter_presets.append(preset)
+        self._refresh_presets()
+        self._preset_list.setCurrentRow(len(self._script.parameter_presets) - 1)
+
+    def _apply_preset(self) -> None:
+        row = self._preset_list.currentRow()
+        if row < 0 or row >= len(self._script.parameter_presets):
+            return
+        preset = self._script.parameter_presets[row]
+        preset.name = self._preset_name.text().strip() or preset.name
+        values: dict[str, Any] = {}
+        for parameter in self._script.parameters:
+            editor = self._current_preset_editors.get(parameter.id)
+            if parameter.type == PARAM_BOOL and isinstance(editor, QCheckBox):
+                values[parameter.id] = editor.isChecked()
+            elif parameter.type == PARAM_NUMBER and isinstance(editor, QDoubleSpinBox):
+                values[parameter.id] = editor.value()
+            elif isinstance(editor, QLineEdit):
+                values[parameter.id] = editor.text()
+        preset.values = values
+        self._refresh_presets()
+
+    def _delete_preset(self) -> None:
+        row = self._preset_list.currentRow()
+        if row < 0 or row >= len(self._script.parameter_presets):
+            return
+        del self._script.parameter_presets[row]
+        self._refresh_presets()
+
+    def _parse_parameter_default(self, parameter_type: str, value: str) -> Any:
+        if parameter_type == PARAM_BOOL:
+            return value.strip().lower() in {"1", "true", "yes", "on"}
+        if parameter_type == PARAM_NUMBER:
+            try:
+                return float(value) if "." in value else int(value)
+            except ValueError:
+                return 0
+        return value
+
+
+class _SubflowManagerDialog(QDialog):
+    def __init__(self, script: VisualScript, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Subflows")
+        self.resize(560, 420)
+        self._script = script
+        self._list = QListWidget()
+        self._name = QLineEdit()
+        self._add = QPushButton("Add")
+        self._apply = QPushButton("Apply")
+        self._delete = QPushButton("Delete")
+        self._close = QPushButton("Close")
+
+        layout = QHBoxLayout(self)
+        layout.addWidget(self._list, 1)
+        right = QVBoxLayout()
+        form = QFormLayout()
+        form.addRow("Name", self._name)
+        right.addLayout(form)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self._add)
+        buttons.addWidget(self._apply)
+        buttons.addWidget(self._delete)
+        right.addLayout(buttons)
+        right.addStretch(1)
+        right.addWidget(self._close)
+        layout.addLayout(right, 1)
+
+        self._list.currentRowChanged.connect(self._load_row)
+        self._add.clicked.connect(self._add_subflow)
+        self._apply.clicked.connect(self._apply_subflow)
+        self._delete.clicked.connect(self._delete_subflow)
+        self._close.clicked.connect(self.accept)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        self._list.blockSignals(True)
+        self._list.clear()
+        for subflow in self._script.subflows:
+            self._list.addItem(subflow.name)
+        self._list.blockSignals(False)
+        if self._script.subflows:
+            self._list.setCurrentRow(0)
+        else:
+            self._name.clear()
+
+    def _load_row(self, row: int) -> None:
+        if row < 0 or row >= len(self._script.subflows):
+            self._name.clear()
+            return
+        self._name.setText(self._script.subflows[row].name)
+
+    def _add_subflow(self) -> None:
+        index = len(self._script.subflows) + 1
+        self._script.subflows.append(
+            WorkflowSubflow(
+                id=f"subflow_{index}",
+                name=f"Subflow {index}",
+                workflow={
+                    "entry": "start_subflow",
+                    "nodes": [
+                        {
+                            "id": "start_subflow",
+                            "node_kind": NODE_START,
+                            "name": "Start",
+                            "x": 0,
+                            "y": 0,
+                        },
+                        {
+                            "id": "end_subflow",
+                            "node_kind": NODE_END,
+                            "name": "End",
+                            "x": 260,
+                            "y": 0,
+                        },
+                    ],
+                    "edges": [
+                        {
+                            "source": "start_subflow",
+                            "target": "end_subflow",
+                            "kind": "next",
+                        }
+                    ],
+                },
+            )
+        )
+        self._refresh()
+        self._list.setCurrentRow(len(self._script.subflows) - 1)
+
+    def _apply_subflow(self) -> None:
+        row = self._list.currentRow()
+        if row < 0 or row >= len(self._script.subflows):
+            return
+        self._script.subflows[row].name = (
+            self._name.text().strip() or self._script.subflows[row].name
+        )
+        self._refresh()
+
+    def _delete_subflow(self) -> None:
+        row = self._list.currentRow()
+        if row < 0 or row >= len(self._script.subflows):
+            return
+        del self._script.subflows[row]
+        self._refresh()
+
 class WorkflowEditorWindow(QWidget):
     def __init__(
         self,
@@ -347,12 +978,20 @@ class WorkflowEditorWindow(QWidget):
         self._on_saved = on_saved
         self._panning = False
         self._last_pan_pos = None
+        self._active_workflow_target = "main"
+        self._selected_graph_node = None
+        self._debug_stop = threading.Event()
+        self._debug_thread: _WorkflowDebugThread | None = None
+        self._graph_nodes_by_workflow: dict[str, dict[str, BaseNode]] = {}
+        self._node_debug_colors: dict[int, tuple[tuple[int, int, int], Any]] = {}
 
         self._step_selector = QComboBox()
         self._step_detail = QPlainTextEdit()
         self._anchor_selector = QComboBox()
         self._anchor_preview = _ImagePreviewWidget("未选择图片资源", "图片资源预览")
         self._anchor_detail = QPlainTextEdit()
+        self._workflow_target_selector = QComboBox()
+        self._debug_status = QLabel("调试未运行")
 
         self._workflow_graph = NodeGraph()
         for node_class in (
@@ -364,6 +1003,8 @@ class WorkflowEditorWindow(QWidget):
             _WorkflowImageConditionNode,
             _WorkflowLoopNode,
             _WorkflowMergeNode,
+            _WorkflowSubflowNode,
+            _WorkflowSetVariableNode,
         ):
             self._workflow_graph.register_node(node_class)
         self._workflow_graph_widget = self._workflow_graph.widget
@@ -373,13 +1014,40 @@ class WorkflowEditorWindow(QWidget):
         self._save_button = QPushButton("保存流程")
         self._apply_timeout_edges_button = QPushButton("应用超时连线")
         self._delete_selection_button = QPushButton("删除选中")
+        self._parameters_button = QPushButton("参数")
+        self._subflows_button = QPushButton("子流程")
+        self._validate_button = QPushButton("校验")
+        self._debug_run_button = QPushButton("调试运行")
+        self._debug_stop_button = QPushButton("停止调试")
+        self._node_name = QLineEdit()
+        self._node_action_selector = QComboBox()
+        self._node_anchor_selector = QComboBox()
+        self._node_source_type = QComboBox()
+        self._node_source_type.addItems(["parameter", "variable", "literal"])
+        self._node_source_name = QComboBox()
+        self._node_source_name.setEditable(True)
+        self._node_operator = QComboBox()
+        self._node_operator.addItems(["truthy", "equals", "not_equals", "contains", "falsy"])
+        self._node_value = QLineEdit()
+        self._node_wait_ms = QSpinBox()
+        self._node_wait_ms.setRange(0, 600_000)
+        self._node_timeout_ms = QSpinBox()
+        self._node_timeout_ms.setRange(0, 600_000)
+        self._node_retry_ms = QSpinBox()
+        self._node_retry_ms.setRange(0, 60_000)
+        self._node_subflow_selector = QComboBox()
+        self._node_variable_name = QLineEdit()
+        self._apply_node_button = QPushButton("应用节点")
 
         self._build_layout()
         self._connect_signals()
         self._refresh_resources()
+        self._refresh_workflow_targets()
         if not self._script.workflow.get("nodes"):
             self._script.workflow = build_linear_workflow(self._script)
         self._render_workflow()
+        self._debug_stop_button.setEnabled(False)
+        self._debug_status.setMinimumWidth(120)
         QShortcut(QKeySequence("Delete"), self, activated=self._delete_graph_selection)
 
     def _build_layout(self) -> None:
@@ -390,7 +1058,15 @@ class WorkflowEditorWindow(QWidget):
         title = QLabel("流程图")
         title.setObjectName("panelTitle")
         title_row.addWidget(title)
+        title_row.addWidget(QLabel("当前流程"))
+        title_row.addWidget(self._workflow_target_selector)
         title_row.addStretch(1)
+        title_row.addWidget(self._debug_status)
+        title_row.addWidget(self._debug_run_button)
+        title_row.addWidget(self._debug_stop_button)
+        title_row.addWidget(self._parameters_button)
+        title_row.addWidget(self._subflows_button)
+        title_row.addWidget(self._validate_button)
         title_row.addWidget(self._generate_button)
         title_row.addWidget(self._save_button)
         title_row.addWidget(self._apply_timeout_edges_button)
@@ -403,7 +1079,7 @@ class WorkflowEditorWindow(QWidget):
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setStretchFactor(2, 0)
-        splitter.setSizes([260, 780, 220])
+        splitter.setSizes([260, 840, 300])
 
         layout.addLayout(title_row)
         layout.addWidget(splitter, 1)
@@ -432,7 +1108,13 @@ class WorkflowEditorWindow(QWidget):
 
     def _toolbox_panel(self) -> QWidget:
         panel = QWidget()
-        layout = QVBoxLayout(panel)
+        outer_layout = QVBoxLayout(panel)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        inner = QWidget()
+        layout = QVBoxLayout(inner)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
         layout.addWidget(QLabel("节点工具箱"))
@@ -445,12 +1127,39 @@ class WorkflowEditorWindow(QWidget):
             ("等待", "wait"),
             ("循环", "loop"),
             ("合流", "merge"),
+            ("子流程", "subflow"),
+            ("设变量", "set_variable"),
         ]
-        for label, node_kind in tools:
+        tool_grid = QGridLayout()
+        tool_grid.setContentsMargins(0, 0, 0, 0)
+        tool_grid.setHorizontalSpacing(6)
+        tool_grid.setVerticalSpacing(6)
+        for index, (label, node_kind) in enumerate(tools):
             button = QPushButton(label)
+            button.setMinimumHeight(28)
             button.clicked.connect(lambda _checked=False, kind=node_kind: self._add_tool_node(kind))
-            layout.addWidget(button)
+            tool_grid.addWidget(button, index // 2, index % 2)
+        layout.addLayout(tool_grid)
+        layout.addSpacing(12)
+        layout.addWidget(QLabel("节点属性"))
+        properties_form = QFormLayout()
+        properties_form.addRow("名称", self._node_name)
+        properties_form.addRow("动作", self._node_action_selector)
+        properties_form.addRow("锚点", self._node_anchor_selector)
+        properties_form.addRow("来源", self._node_source_type)
+        properties_form.addRow("来源名", self._node_source_name)
+        properties_form.addRow("操作符", self._node_operator)
+        properties_form.addRow("值", self._node_value)
+        properties_form.addRow("等待", self._node_wait_ms)
+        properties_form.addRow("超时", self._node_timeout_ms)
+        properties_form.addRow("重试", self._node_retry_ms)
+        properties_form.addRow("子流程", self._node_subflow_selector)
+        properties_form.addRow("变量名", self._node_variable_name)
+        layout.addLayout(properties_form)
+        layout.addWidget(self._apply_node_button)
         layout.addStretch(1)
+        scroll.setWidget(inner)
+        outer_layout.addWidget(scroll)
         return panel
 
     def _connect_signals(self) -> None:
@@ -458,8 +1167,17 @@ class WorkflowEditorWindow(QWidget):
         self._save_button.clicked.connect(self._save_workflow)
         self._apply_timeout_edges_button.clicked.connect(self._apply_timeout_edges)
         self._delete_selection_button.clicked.connect(self._delete_graph_selection)
+        self._parameters_button.clicked.connect(self._open_parameter_manager)
+        self._subflows_button.clicked.connect(self._open_subflow_manager)
+        self._validate_button.clicked.connect(self._validate_workflow)
+        self._debug_run_button.clicked.connect(self._start_debug_run)
+        self._debug_stop_button.clicked.connect(self._stop_debug_run)
+        self._workflow_target_selector.currentIndexChanged.connect(self._change_workflow_target)
         self._step_selector.currentIndexChanged.connect(self._refresh_step_detail)
         self._anchor_selector.currentIndexChanged.connect(self._refresh_anchor_detail)
+        self._apply_node_button.clicked.connect(self._apply_selected_node_properties)
+        self._workflow_graph.node_selected.connect(self._on_node_selected)
+        self._workflow_graph.node_selection_changed.connect(self._on_node_selection_changed)
 
     def eventFilter(self, watched: object, event: QEvent) -> bool:  # noqa: N802 - Qt override name.
         viewport = self._workflow_graph.viewer().viewport()
@@ -488,6 +1206,57 @@ class WorkflowEditorWindow(QWidget):
                 return True
         return super().eventFilter(watched, event)
 
+    def _refresh_workflow_targets(self) -> None:
+        self._workflow_target_selector.blockSignals(True)
+        current = self._workflow_target_selector.currentData() or "main"
+        self._workflow_target_selector.clear()
+        self._workflow_target_selector.addItem("主流程", "main")
+        for subflow in self._script.subflows:
+            self._workflow_target_selector.addItem(subflow.name, subflow.id)
+        index = self._workflow_target_selector.findData(current)
+        self._workflow_target_selector.setCurrentIndex(max(0, index))
+        self._workflow_target_selector.blockSignals(False)
+        self._sync_node_editor_choices()
+
+    def _current_workflow_data(self) -> dict[str, Any]:
+        target_id = self._workflow_target_selector.currentData() or "main"
+        if target_id == "main":
+            return self._script.workflow
+        subflow = next((item for item in self._script.subflows if item.id == target_id), None)
+        return subflow.workflow if subflow is not None else {"entry": "", "nodes": [], "edges": []}
+
+    def _set_current_workflow_data(self, workflow: dict[str, Any]) -> None:
+        target_id = self._workflow_target_selector.currentData() or "main"
+        if target_id == "main":
+            self._script.workflow = workflow
+            return
+        subflow = next((item for item in self._script.subflows if item.id == target_id), None)
+        if subflow is not None:
+            subflow.workflow = workflow
+
+    def _persist_current_workflow(self) -> None:
+        self._set_current_workflow_data(self._workflow_from_graph())
+
+    def _sync_node_editor_choices(self) -> None:
+        self._node_action_selector.clear()
+        for index, action in enumerate(self._script.actions):
+            self._node_action_selector.addItem(
+                action_label(action, self._script.anchors, index),
+                index,
+            )
+        self._node_anchor_selector.clear()
+        for anchor in self._script.anchors:
+            self._node_anchor_selector.addItem(anchor.name or anchor.id, anchor.id)
+        self._node_subflow_selector.clear()
+        for subflow in self._script.subflows:
+            self._node_subflow_selector.addItem(subflow.name, subflow.id)
+        self._node_source_name.clear()
+        for parameter in self._script.parameters:
+            self._node_source_name.addItem(parameter.id)
+        for variable_name in self._script.variables:
+            if self._node_source_name.findText(variable_name) < 0:
+                self._node_source_name.addItem(variable_name)
+
     def _refresh_resources(self) -> None:
         self._step_selector.blockSignals(True)
         self._step_selector.clear()
@@ -501,6 +1270,7 @@ class WorkflowEditorWindow(QWidget):
         self._anchor_selector.blockSignals(False)
         self._refresh_step_detail()
         self._refresh_anchor_detail()
+        self._sync_node_editor_choices()
 
     def _refresh_step_detail(self) -> None:
         index = self._step_selector.currentData()
@@ -546,7 +1316,38 @@ class WorkflowEditorWindow(QWidget):
         )
 
     def _regenerate_workflow(self) -> None:
-        self._script.workflow = build_linear_workflow(self._script)
+        target_id = self._workflow_target_selector.currentData() or "main"
+        if target_id == "main":
+            self._script.workflow = build_linear_workflow(self._script)
+        else:
+            self._set_current_workflow_data(
+                {
+                    "entry": "start_subflow",
+                    "nodes": [
+                        {
+                            "id": "start_subflow",
+                            "node_kind": NODE_START,
+                            "name": "Start",
+                            "x": 0,
+                            "y": 0,
+                        },
+                        {
+                            "id": "end_subflow",
+                            "node_kind": NODE_END,
+                            "name": "End",
+                            "x": 260,
+                            "y": 0,
+                        },
+                    ],
+                    "edges": [
+                        {
+                            "source": "start_subflow",
+                            "target": "end_subflow",
+                            "kind": "next",
+                        }
+                    ],
+                }
+            )
         self._render_workflow()
 
     def _add_tool_node(self, node_kind: str) -> None:
@@ -572,6 +1373,14 @@ class WorkflowEditorWindow(QWidget):
                 else "图片判断"
             )
             name = f"图片判断: {anchor_name}"
+        if node_kind == "subflow":
+            subflow_id = self._script.subflows[0].id if self._script.subflows else ""
+            properties["subflow_id"] = subflow_id
+            if subflow_id:
+                name = f"Subflow: {self._script.subflows[0].name}"
+        elif node_kind == "set_variable":
+            properties["variable_name"] = "variable_name"
+            properties["value"] = ""
         node = self._workflow_graph.create_node(
             type_name,
             name=name,
@@ -582,8 +1391,10 @@ class WorkflowEditorWindow(QWidget):
                 node.set_property(key, value)
 
     def _render_workflow(self) -> None:
+        self._clear_debug_highlights()
         self._workflow_graph.clear_session()
-        workflow = self._script.workflow or build_linear_workflow(self._script)
+        workflow_id = self._workflow_target_selector.currentData() or "main"
+        workflow = self._current_workflow_data() or build_linear_workflow(self._script)
         created_nodes = {}
         for index, node_data in enumerate(workflow.get("nodes", [])):
             node_kind = str(node_data.get("node_kind") or "action")
@@ -598,10 +1409,13 @@ class WorkflowEditorWindow(QWidget):
                 if action_index < 0 or action_index >= len(self._script.actions):
                     continue
                 node_id = str(node_data.get("id") or action_node_id(action_index))
-                name = action_label(
-                    self._script.actions[action_index],
-                    self._script.anchors,
-                    action_index,
+                name = str(
+                    node_data.get("name")
+                    or action_label(
+                        self._script.actions[action_index],
+                        self._script.anchors,
+                        action_index,
+                    )
                 )
             else:
                 action_index = None
@@ -619,8 +1433,9 @@ class WorkflowEditorWindow(QWidget):
                 node.set_property("action_index", action_index)
             if node.has_property("node_kind"):
                 node.set_property("node_kind", node_kind)
-            if node.has_property("anchor_id"):
-                node.set_property("anchor_id", str(node_data.get("anchor_id") or ""))
+            for property_name in WORKFLOW_NODE_PROPERTIES:
+                if node.has_property(property_name) and property_name in node_data:
+                    node.set_property(property_name, node_data.get(property_name))
             created_nodes[node_id] = node
         for edge in workflow.get("edges", []):
             source = created_nodes.get(edge.get("source"))
@@ -632,8 +1447,12 @@ class WorkflowEditorWindow(QWidget):
             input_port = target.inputs().get("in") or next(iter(target.inputs().values()), None)
             if output is not None and input_port is not None:
                 output.connect_to(input_port)
+        self._graph_nodes_by_workflow[workflow_id] = created_nodes
+        self._selected_graph_node = None
+        self._load_selected_node(None)
 
     def _workflow_from_graph(self) -> dict:
+        entry_id = ""
         node_id_by_graph_id = {}
         nodes = []
         used_node_ids = set()
@@ -667,6 +1486,15 @@ class WorkflowEditorWindow(QWidget):
                     node_payload["anchor_id"] = node.get_property("anchor_id")
             else:
                 continue
+            if (
+                not entry_id
+                and node.has_property("node_kind")
+                and node.get_property("node_kind") == "start"
+            ):
+                entry_id = node_id
+            for property_name in WORKFLOW_NODE_PROPERTIES:
+                if node.has_property(property_name):
+                    node_payload[property_name] = node.get_property(property_name)
             used_node_ids.add(node_id)
             node_id_by_graph_id[node.id] = node_id
             nodes.append(node_payload)
@@ -682,10 +1510,14 @@ class WorkflowEditorWindow(QWidget):
                     if target_id is None:
                         continue
                     edges.append({"source": source_id, "target": target_id, "kind": kind})
-        return {"nodes": nodes, "edges": edges}
+        return {"entry": entry_id, "nodes": nodes, "edges": edges}
 
     def _save_workflow(self) -> None:
-        self._script.workflow = self._workflow_from_graph()
+        self._persist_current_workflow()
+        issues = validate_visual_script(self._script)
+        if issues:
+            QMessageBox.warning(self, "流程校验失败", "\n".join(issues[:20]))
+            return
         if self._on_saved is not None:
             self._on_saved()
 
@@ -709,7 +1541,7 @@ class WorkflowEditorWindow(QWidget):
             if 0 <= source_index < len(self._script.actions):
                 self._script.actions[source_index].timeout_policy = TIMEOUT_RETRY_STEP
                 self._script.actions[source_index].timeout_target_index = target_index
-        self._script.workflow = workflow
+        self._set_current_workflow_data(workflow)
         if self._on_saved is not None:
             self._on_saved()
 
@@ -719,6 +1551,231 @@ class WorkflowEditorWindow(QWidget):
         selected_nodes = self._workflow_graph.selected_nodes()
         if selected_nodes:
             self._workflow_graph.delete_nodes(selected_nodes)
+        self._selected_graph_node = None
+        self._load_selected_node(None)
+
+    def _open_parameter_manager(self) -> None:
+        dialog = _ParameterManagerDialog(self._script, self)
+        dialog.exec()
+        self._refresh_resources()
+        self._refresh_workflow_targets()
+        self._load_selected_node(self._selected_graph_node)
+
+    def _open_subflow_manager(self) -> None:
+        dialog = _SubflowManagerDialog(self._script, self)
+        dialog.exec()
+        self._refresh_workflow_targets()
+        if self._workflow_target_selector.findData("main") >= 0:
+            current = self._workflow_target_selector.currentData()
+            if current != "main" and self._workflow_target_selector.findData(current) < 0:
+                self._workflow_target_selector.setCurrentIndex(0)
+        self._render_workflow()
+
+    def _validate_workflow(self) -> None:
+        self._persist_current_workflow()
+        issues = validate_visual_script(self._script)
+        if issues:
+            QMessageBox.warning(self, "流程校验失败", "\n".join(issues[:20]))
+            return
+        QMessageBox.information(self, "流程校验", "当前主流程和子流程校验通过。")
+
+    def _change_workflow_target(self) -> None:
+        if self._workflow_graph.all_nodes():
+            self._persist_current_workflow()
+        self._render_workflow()
+
+    def _start_debug_run(self) -> None:
+        if self._debug_thread is not None and self._debug_thread.isRunning():
+            return
+        self._persist_current_workflow()
+        issues = validate_visual_script(self._script)
+        if issues:
+            QMessageBox.warning(self, "流程校验失败", "\n".join(issues[:20]))
+            return
+        runtime_parameters = {}
+        if self._script.parameters:
+            dialog = _RuntimeParameterDialog(
+                self._script.parameters,
+                self._script.parameter_presets,
+                self,
+            )
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            runtime_parameters = dialog.values()
+        self._clear_debug_highlights()
+        self._debug_stop.clear()
+        self._debug_thread = _WorkflowDebugThread(
+            self._script,
+            self._project_dir,
+            self._debug_stop,
+            runtime_parameters,
+        )
+        self._debug_thread.log.connect(self._update_debug_status)
+        self._debug_thread.event.connect(self._handle_debug_event)
+        self._debug_thread.failed.connect(self._on_debug_failed)
+        self._debug_thread.completed.connect(self._on_debug_completed)
+        self._debug_thread.finished.connect(self._on_debug_finished)
+        self._debug_status.setText("调试运行中")
+        self._debug_run_button.setEnabled(False)
+        self._debug_stop_button.setEnabled(True)
+        self._debug_thread.start()
+
+    def _stop_debug_run(self) -> None:
+        self._debug_stop.set()
+        self._debug_status.setText("正在停止调试")
+
+    def _handle_debug_event(self, event: dict[str, Any]) -> None:
+        if event.get("kind") == "workflow_node":
+            self._highlight_workflow_node(event)
+            status = event.get("status") or event.get("event") or ""
+            node_name = event.get("node_name") or event.get("node_id") or ""
+            self._debug_status.setText(
+                f"{event.get('workflow_name')}: {node_name} {status}".strip()
+            )
+            return
+        if event.get("kind") == "anchor_match":
+            self._show_anchor_markers([event], timeout_ms=1000 if event.get("ok") else 1800)
+
+    def _highlight_workflow_node(self, event: dict[str, Any]) -> None:
+        workflow_id = str(event.get("workflow_id") or "")
+        node_id = str(event.get("node_id") or "")
+        node = self._graph_nodes_by_workflow.get(workflow_id, {}).get(node_id)
+        if node is None:
+            return
+        key = id(node)
+        if key not in self._node_debug_colors:
+            base_color = tuple(node.color())
+            border_color = node.get_property("border_color")
+            self._node_debug_colors[key] = (base_color, border_color)
+        event_type = event.get("event")
+        status = str(event.get("status") or "")
+        if event_type == "enter":
+            node.set_color(59, 130, 246)
+            node.set_property("border_color", (147, 197, 253, 255))
+        else:
+            if status in {"error", EDGE_TIMEOUT, "timeout", EDGE_FALSE, EDGE_DONE, EDGE_NOT_FOUND}:
+                node.set_color(220, 38, 38)
+                node.set_property("border_color", (248, 113, 113, 255))
+            else:
+                node.set_color(22, 163, 74)
+                node.set_property("border_color", (74, 222, 128, 255))
+        node.set_selected(True)
+
+    def _clear_debug_highlights(self) -> None:
+        for nodes in self._graph_nodes_by_workflow.values():
+            for node in nodes.values():
+                stored = self._node_debug_colors.get(id(node))
+                if stored is None:
+                    continue
+                color, border_color = stored
+                node.set_color(*color)
+                if border_color is not None:
+                    node.set_property("border_color", border_color)
+        self._node_debug_colors.clear()
+
+    def _on_debug_failed(self, message: str) -> None:
+        self._debug_status.setText("调试失败")
+        QMessageBox.warning(self, "调试失败", message)
+
+    def _on_debug_completed(self) -> None:
+        self._debug_status.setText("调试完成")
+
+    def _on_debug_finished(self) -> None:
+        self._debug_run_button.setEnabled(True)
+        self._debug_stop_button.setEnabled(False)
+        self._debug_thread = None
+
+    def _update_debug_status(self, message: str) -> None:
+        self._debug_status.setText(message[:80])
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override name.
+        if self._debug_thread is not None and self._debug_thread.isRunning():
+            self._debug_stop.set()
+            self._debug_thread.wait(1000)
+        super().closeEvent(event)
+
+    def _on_node_selected(self, node: BaseNode) -> None:
+        self._selected_graph_node = node
+        self._load_selected_node(node)
+
+    def _on_node_selection_changed(
+        self,
+        selected_nodes: list[BaseNode],
+        _deselected: list[BaseNode],
+    ) -> None:
+        node = selected_nodes[0] if selected_nodes else None
+        self._selected_graph_node = node
+        self._load_selected_node(node)
+
+    def _load_selected_node(self, node: BaseNode | None) -> None:
+        self._sync_node_editor_choices()
+        if node is None:
+            self._node_name.clear()
+            self._node_value.clear()
+            self._node_variable_name.clear()
+            self._node_wait_ms.setValue(DEFAULT_TIMEOUT_MS)
+            self._node_timeout_ms.setValue(DEFAULT_TIMEOUT_MS)
+            self._node_retry_ms.setValue(100)
+            return
+        self._node_name.setText(node.name())
+        if node.has_property("action_index"):
+            index = self._node_action_selector.findData(int(node.get_property("action_index")))
+            self._node_action_selector.setCurrentIndex(max(0, index))
+        if node.has_property("anchor_id"):
+            index = self._node_anchor_selector.findData(node.get_property("anchor_id"))
+            self._node_anchor_selector.setCurrentIndex(max(0, index))
+        if node.has_property("source_type"):
+            self._node_source_type.setCurrentText(str(node.get_property("source_type")))
+        if node.has_property("source_name"):
+            text = str(node.get_property("source_name") or "")
+            index = self._node_source_name.findText(text)
+            if index < 0:
+                self._node_source_name.addItem(text)
+                index = self._node_source_name.findText(text)
+            self._node_source_name.setCurrentIndex(max(0, index))
+        if node.has_property("operator"):
+            self._node_operator.setCurrentText(str(node.get_property("operator") or "truthy"))
+        if node.has_property("value"):
+            self._node_value.setText(str(node.get_property("value") or ""))
+        if node.has_property("wait_ms"):
+            self._node_wait_ms.setValue(int(node.get_property("wait_ms") or 0))
+        if node.has_property("timeout_ms"):
+            self._node_timeout_ms.setValue(int(node.get_property("timeout_ms") or 0))
+        if node.has_property("retry_ms"):
+            self._node_retry_ms.setValue(int(node.get_property("retry_ms") or 0))
+        if node.has_property("subflow_id"):
+            index = self._node_subflow_selector.findData(node.get_property("subflow_id"))
+            self._node_subflow_selector.setCurrentIndex(max(0, index))
+        if node.has_property("variable_name"):
+            self._node_variable_name.setText(str(node.get_property("variable_name") or ""))
+
+    def _apply_selected_node_properties(self) -> None:
+        node = self._selected_graph_node
+        if node is None:
+            return
+        node.set_name(self._node_name.text().strip() or node.name())
+        if node.has_property("action_index"):
+            node.set_property("action_index", int(self._node_action_selector.currentData() or 0))
+        if node.has_property("anchor_id"):
+            node.set_property("anchor_id", str(self._node_anchor_selector.currentData() or ""))
+        if node.has_property("source_type"):
+            node.set_property("source_type", self._node_source_type.currentText())
+        if node.has_property("source_name"):
+            node.set_property("source_name", self._node_source_name.currentText())
+        if node.has_property("operator"):
+            node.set_property("operator", self._node_operator.currentText())
+        if node.has_property("value"):
+            node.set_property("value", self._node_value.text())
+        if node.has_property("wait_ms"):
+            node.set_property("wait_ms", self._node_wait_ms.value())
+        if node.has_property("timeout_ms"):
+            node.set_property("timeout_ms", self._node_timeout_ms.value())
+        if node.has_property("retry_ms"):
+            node.set_property("retry_ms", self._node_retry_ms.value())
+        if node.has_property("subflow_id"):
+            node.set_property("subflow_id", str(self._node_subflow_selector.currentData() or ""))
+        if node.has_property("variable_name"):
+            node.set_property("variable_name", self._node_variable_name.text().strip())
 
 
 class VisualScriptRecorderPanel(QWidget):
@@ -741,6 +1798,7 @@ class VisualScriptRecorderPanel(QWidget):
         self._playback_stop = threading.Event()
         self._playback_thread: _PlaybackThread | None = None
         self._workflow_window: WorkflowEditorWindow | None = None
+        self._recognition_overlay = _RecognitionOverlay()
 
         self._crop_size = QSpinBox()
         self._start_button = QPushButton("开始录制")
@@ -1048,6 +2106,33 @@ class VisualScriptRecorderPanel(QWidget):
             self._show_window()
             QMessageBox.warning(self, "测试失败", str(exc))
             return
+        self._show_anchor_markers(
+            [
+                {
+                    "ok": match.found,
+                    "anchor_name": anchor.name,
+                    "confidence": match.confidence,
+                    "bbox": (
+                        (
+                            match.bbox[0] + screen.origin[0],
+                            match.bbox[1] + screen.origin[1],
+                            match.bbox[2],
+                            match.bbox[3],
+                        )
+                        if match.bbox
+                        else None
+                    ),
+                    "click_point": (
+                        (
+                            match.click_point[0] + screen.origin[0],
+                            match.click_point[1] + screen.origin[1],
+                        )
+                        if match.click_point
+                        else None
+                    ),
+                }
+            ]
+        )
         self._show_window()
         point = None
         if match.click_point is not None:
@@ -1063,16 +2148,25 @@ class VisualScriptRecorderPanel(QWidget):
     def _start_playback(self) -> None:
         if self._playback_thread is not None and self._playback_thread.isRunning():
             return
-        if not self._script.actions:
+        if not self._script.actions and not self._script.workflow.get("nodes"):
             QMessageBox.information(self, "没有动作", "当前脚本没有可回放的动作。")
+            return
+        issues = validate_visual_script(self._script)
+        if issues:
+            QMessageBox.warning(self, "流程校验失败", "\n".join(issues[:20]))
+            return
+        runtime_parameters = self._resolve_runtime_parameters_for_playback()
+        if runtime_parameters is None:
             return
         self._playback_stop.clear()
         self._playback_thread = _PlaybackThread(
             self._script,
             self._project_dir,
             self._playback_stop,
+            runtime_parameters,
         )
         self._playback_thread.log.connect(self._append_log)
+        self._playback_thread.marker.connect(self._handle_playback_marker)
         self._playback_thread.failed.connect(self._on_playback_failed)
         self._playback_thread.completed.connect(lambda: self._append_log("回放完成。"))
         self._playback_thread.finished.connect(self._on_playback_finished)
@@ -1081,9 +2175,34 @@ class VisualScriptRecorderPanel(QWidget):
         self._hide_window_for_operation()
         self._playback_thread.start()
 
+    def _resolve_runtime_parameters_for_playback(self) -> dict[str, Any] | None:
+        if not self._script.parameters:
+            return {}
+        dialog = _RuntimeParameterDialog(
+            self._script.parameters,
+            self._script.parameter_presets,
+            self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return dialog.values()
+
     def _stop_playback(self) -> None:
         self._playback_stop.set()
         self._append_log("正在停止回放...")
+
+    def _handle_playback_marker(self, event: dict[str, Any]) -> None:
+        if event.get("kind") != "anchor_match":
+            return
+        self._show_anchor_markers([event], timeout_ms=1000 if event.get("ok") else 1800)
+
+    def _show_anchor_markers(
+        self,
+        markers: list[dict[str, Any]],
+        *,
+        timeout_ms: int = 1400,
+    ) -> None:
+        self._recognition_overlay.show_markers(markers, timeout_ms=timeout_ms)
 
     def _apply_anchor_edits(self) -> None:
         anchor = self._selected_anchor()
@@ -1172,12 +2291,14 @@ class VisualScriptRecorderPanel(QWidget):
 
     @Slot(str)
     def _on_playback_failed(self, message: str) -> None:
+        self._recognition_overlay.clear_markers()
         self._show_window()
         QMessageBox.warning(self, "回放失败", message)
         self._append_log(f"回放失败: {message}")
 
     @Slot()
     def _on_playback_finished(self) -> None:
+        self._recognition_overlay.clear_markers()
         self._show_window()
         self._play_button.setEnabled(True)
         self._stop_playback_button.setEnabled(False)
@@ -1338,6 +2459,7 @@ class VisualScriptRecorderPanel(QWidget):
             self._hotkey_listener.stop()
             self._hotkey_listener = None
         self._recording_control.close()
+        self._recognition_overlay.close()
         super().closeEvent(event)
 
     def _ignored_recording_regions(self) -> list[tuple[int, int, int, int]]:

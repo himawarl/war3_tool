@@ -7,13 +7,23 @@ import pytest
 from war3_tool.tools.visual_script_recorder.service import (
     CLICK_ANCHOR,
     MATCH_TEMPLATE,
+    NODE_ACTION,
+    NODE_CONDITION,
+    NODE_END,
+    NODE_SET_VARIABLE,
+    NODE_START,
+    NODE_SUBFLOW,
+    PARAM_BOOL,
     TIMEOUT_RETRY_STEP,
     TIMEOUT_STOP,
     PlaybackError,
     RecordedAction,
+    RuntimeParameter,
+    RuntimeParameterPreset,
     ScreenFrame,
     VisualAnchor,
     VisualScript,
+    WorkflowSubflow,
     build_linear_workflow,
     click_point_from_match,
     crop_around_point,
@@ -24,6 +34,7 @@ from war3_tool.tools.visual_script_recorder.service import (
     playback_script,
     point_in_regions,
     save_script,
+    validate_visual_script,
 )
 
 
@@ -58,6 +69,33 @@ def test_visual_script_json_round_trip(workspace_tmp_path: Path) -> None:
                 timeout_target_index=0,
             )
         ],
+        parameters=[
+            RuntimeParameter(
+                id="enable_boss",
+                name="Enable Boss",
+                type=PARAM_BOOL,
+                default=True,
+            )
+        ],
+        parameter_presets=[
+            RuntimeParameterPreset(
+                id="boss_on",
+                name="Boss On",
+                values={"enable_boss": True},
+            )
+        ],
+        variables={"selected_item": "potion"},
+        subflows=[
+            WorkflowSubflow(
+                id="boss_flow",
+                name="Boss Flow",
+                workflow={
+                    "entry": "sub_start",
+                    "nodes": [{"id": "sub_start", "node_kind": NODE_START}],
+                    "edges": [],
+                },
+            )
+        ],
         workflow={"nodes": [{"id": "action_1", "action_index": 0}], "edges": []},
     )
 
@@ -70,6 +108,10 @@ def test_visual_script_json_round_trip(workspace_tmp_path: Path) -> None:
     assert loaded.actions[0].type == CLICK_ANCHOR
     assert loaded.actions[0].timeout_policy == TIMEOUT_RETRY_STEP
     assert loaded.actions[0].timeout_target_index == 0
+    assert loaded.parameters[0].id == "enable_boss"
+    assert loaded.parameter_presets[0].id == "boss_on"
+    assert loaded.variables["selected_item"] == "potion"
+    assert loaded.subflows[0].id == "boss_flow"
     assert loaded.workflow["nodes"][0]["id"] == "action_1"
 
 
@@ -139,7 +181,7 @@ def test_template_matching_rejects_low_confidence() -> None:
     result = match_template(source, template, threshold=0.95)
 
     assert not result.found
-    assert result.click_point is None
+    assert result.click_point == (10, 10)
 
 
 def test_orb_matching_finds_scaled_target() -> None:
@@ -308,3 +350,261 @@ def test_playback_timeout_can_jump_to_step(workspace_tmp_path: Path) -> None:
     )
 
     assert controller.pressed == ["x"]
+
+
+def test_playback_can_branch_on_runtime_parameter(workspace_tmp_path: Path) -> None:
+    controller = _FakeInputController()
+    script = VisualScript(
+        parameters=[
+            RuntimeParameter(
+                id="enable_boss",
+                name="Enable Boss",
+                type=PARAM_BOOL,
+                default=False,
+            )
+        ],
+        actions=[
+            RecordedAction(type="press_key", key="b"),
+            RecordedAction(type="press_key", key="n"),
+        ],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {
+                    "id": "boss_condition",
+                    "node_kind": NODE_CONDITION,
+                    "source_type": "parameter",
+                    "source_name": "enable_boss",
+                    "operator": "truthy",
+                },
+                {"id": "boss_yes", "node_kind": NODE_ACTION, "action_index": 0},
+                {"id": "boss_no", "node_kind": NODE_ACTION, "action_index": 1},
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "boss_condition", "kind": "next"},
+                {"source": "boss_condition", "target": "boss_yes", "kind": "true"},
+                {"source": "boss_condition", "target": "boss_no", "kind": "false"},
+                {"source": "boss_yes", "target": "end_main", "kind": "success"},
+                {"source": "boss_no", "target": "end_main", "kind": "success"},
+            ],
+        },
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        input_controller=controller,
+        runtime_parameters={"enable_boss": True},
+    )
+
+    assert controller.pressed == ["b"]
+
+    controller = _FakeInputController()
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        input_controller=controller,
+        runtime_parameters={"enable_boss": False},
+    )
+
+    assert controller.pressed == ["n"]
+
+
+def test_playback_can_execute_subflow(workspace_tmp_path: Path) -> None:
+    controller = _FakeInputController()
+    script = VisualScript(
+        actions=[
+            RecordedAction(type="press_key", key="s"),
+            RecordedAction(type="press_key", key="m"),
+        ],
+        subflows=[
+            WorkflowSubflow(
+                id="sub_supply",
+                name="Supply Flow",
+                workflow={
+                    "entry": "sub_start",
+                    "nodes": [
+                        {"id": "sub_start", "node_kind": NODE_START},
+                        {"id": "sub_action", "node_kind": NODE_ACTION, "action_index": 0},
+                        {"id": "sub_end", "node_kind": NODE_END},
+                    ],
+                    "edges": [
+                        {"source": "sub_start", "target": "sub_action", "kind": "next"},
+                        {"source": "sub_action", "target": "sub_end", "kind": "success"},
+                    ],
+                },
+            )
+        ],
+        workflow={
+            "entry": "main_start",
+            "nodes": [
+                {"id": "main_start", "node_kind": NODE_START},
+                {"id": "call_supply", "node_kind": NODE_SUBFLOW, "subflow_id": "sub_supply"},
+                {"id": "main_action", "node_kind": NODE_ACTION, "action_index": 1},
+                {"id": "main_end", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "main_start", "target": "call_supply", "kind": "next"},
+                {"source": "call_supply", "target": "main_action", "kind": "success"},
+                {"source": "main_action", "target": "main_end", "kind": "success"},
+            ],
+        },
+    )
+
+    playback_script(script, project_dir=workspace_tmp_path, input_controller=controller)
+
+    assert controller.pressed == ["s", "m"]
+
+
+def test_playback_can_set_variable_then_branch(workspace_tmp_path: Path) -> None:
+    controller = _FakeInputController()
+    script = VisualScript(
+        parameters=[
+            RuntimeParameter(
+                id="preferred_item",
+                name="Preferred Item",
+                default="potion",
+                type="string",
+            )
+        ],
+        actions=[
+            RecordedAction(type="press_key", key="p"),
+            RecordedAction(type="press_key", key="e"),
+        ],
+        workflow={
+            "entry": "main_start",
+            "nodes": [
+                {"id": "main_start", "node_kind": NODE_START},
+                {
+                    "id": "save_item",
+                    "node_kind": NODE_SET_VARIABLE,
+                    "variable_name": "selected_item",
+                    "source_type": "parameter",
+                    "source_name": "preferred_item",
+                },
+                {
+                    "id": "item_check",
+                    "node_kind": NODE_CONDITION,
+                    "source_type": "variable",
+                    "source_name": "selected_item",
+                    "operator": "equals",
+                    "value": "potion",
+                },
+                {"id": "use_potion", "node_kind": NODE_ACTION, "action_index": 0},
+                {"id": "use_elixir", "node_kind": NODE_ACTION, "action_index": 1},
+                {"id": "main_end", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "main_start", "target": "save_item", "kind": "next"},
+                {"source": "save_item", "target": "item_check", "kind": "next"},
+                {"source": "item_check", "target": "use_potion", "kind": "true"},
+                {"source": "item_check", "target": "use_elixir", "kind": "false"},
+                {"source": "use_potion", "target": "main_end", "kind": "success"},
+                {"source": "use_elixir", "target": "main_end", "kind": "success"},
+            ],
+        },
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        input_controller=controller,
+        runtime_parameters={"preferred_item": "elixir"},
+    )
+
+    assert controller.pressed == ["e"]
+
+
+def test_validate_visual_script_detects_missing_image_anchor() -> None:
+    script = VisualScript(
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {"id": "image_check", "node_kind": "image_condition", "anchor_id": "missing"},
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "image_check", "kind": "next"},
+                {"source": "image_check", "target": "end_main", "kind": "found"},
+            ],
+        }
+    )
+
+    issues = validate_visual_script(script)
+
+    assert any("missing anchor" in issue.lower() for issue in issues)
+
+
+def test_dry_run_emits_anchor_events(workspace_tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir()
+    template = np.zeros((16, 16, 3), dtype=np.uint8)
+    template[:] = (10, 240, 90)
+    cv2.rectangle(template, (4, 4), (11, 11), (255, 255, 255), -1)
+    cv2.imwrite(str(anchors_dir / "sample.png"), template)
+    screen = np.zeros((48, 48, 3), dtype=np.uint8)
+    screen[20:36, 8:24] = template
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="sample",
+                name="Sample",
+                image_path="anchors/sample.png",
+                crop_size=(16, 16),
+                click_offset_ratio=(0.5, 0.5),
+                match_method=MATCH_TEMPLATE,
+                threshold=0.9,
+            )
+        ],
+        actions=[RecordedAction(type=CLICK_ANCHOR, anchor_id="sample")],
+    )
+    events: list[dict[str, object]] = []
+
+    results = dry_run_script(
+        script,
+        ScreenFrame(screen, origin=(10, 12)),
+        project_dir=workspace_tmp_path,
+        on_event=events.append,
+    )
+
+    assert results[0]["ok"] is True
+    assert events
+    anchor_events = [event for event in events if event["kind"] == "anchor_match"]
+    assert anchor_events
+    assert anchor_events[0]["ok"] is True
+
+
+def test_dry_run_emits_workflow_node_events(workspace_tmp_path: Path) -> None:
+    controller_events: list[dict[str, object]] = []
+    script = VisualScript(
+        actions=[RecordedAction(type="press_key", key="x")],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START, "name": "Start"},
+                {"id": "action_1", "node_kind": NODE_ACTION, "action_index": 0, "name": "Press X"},
+                {"id": "end_main", "node_kind": NODE_END, "name": "End"},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "action_1", "kind": "next"},
+                {"source": "action_1", "target": "end_main", "kind": "success"},
+            ],
+        },
+    )
+
+    dry_run_script(
+        script,
+        ScreenFrame(None, origin=(0, 0)),
+        project_dir=workspace_tmp_path,
+        on_event=controller_events.append,
+    )
+
+    workflow_events = [event for event in controller_events if event["kind"] == "workflow_node"]
+    assert workflow_events
+    assert workflow_events[0]["event"] == "enter"
+    assert workflow_events[0]["node_id"] == "start_main"

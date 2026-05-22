@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-SCRIPT_VERSION = "1.0"
+SCRIPT_VERSION = "2.0"
 DEFAULT_CROP_SIZE = 96
 DEFAULT_THRESHOLD = 0.82
 DEFAULT_TIMEOUT_MS = 2000
@@ -38,10 +38,31 @@ TIMEOUT_POLICIES = {TIMEOUT_NEXT, TIMEOUT_STOP, TIMEOUT_RETRY_STEP}
 
 EDGE_SUCCESS = "success"
 EDGE_TIMEOUT = "timeout"
+EDGE_NEXT = "next"
+EDGE_TRUE = "true"
+EDGE_FALSE = "false"
+EDGE_FOUND = "found"
+EDGE_NOT_FOUND = "not_found"
+EDGE_DONE = "done"
 
 MATCH_TEMPLATE = "template"
 MATCH_ORB = "orb"
 MATCH_TEMPLATE_ORB = "template_orb"
+
+NODE_START = "start"
+NODE_END = "end"
+NODE_ACTION = "action"
+NODE_CONDITION = "condition"
+NODE_IMAGE_CONDITION = "image_condition"
+NODE_WAIT = "wait"
+NODE_SUBFLOW = "subflow"
+NODE_SET_VARIABLE = "set_variable"
+NODE_LOOP = "loop"
+NODE_MERGE = "merge"
+
+PARAM_BOOL = "bool"
+PARAM_STRING = "string"
+PARAM_NUMBER = "number"
 
 
 class OptionalDependencyError(RuntimeError):
@@ -54,6 +75,25 @@ class PlaybackStoppedError(RuntimeError):
 
 class PlaybackError(RuntimeError):
     """Raised when a playback action cannot be completed safely."""
+
+
+class PlaybackTimeoutError(PlaybackError):
+    """Raised when a workflow step times out while waiting for a condition."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        frame: ScreenFrame | None = None,
+        match: MatchResult | None = None,
+        anchor_id: str | None = None,
+        anchor_name: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.frame = frame
+        self.match = match
+        self.anchor_id = anchor_id
+        self.anchor_name = anchor_name
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,12 +187,85 @@ class RecordedAction:
 
 
 @dataclass(slots=True)
+class RuntimeParameter:
+    id: str
+    name: str
+    type: str = PARAM_BOOL
+    default: Any = False
+    description: str = ""
+    options: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "type": self.type,
+            "default": self.default,
+            "description": self.description,
+            "options": self.options,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RuntimeParameter:
+        return cls(
+            id=str(data["id"]),
+            name=str(data.get("name") or data["id"]),
+            type=_normalize_parameter_type(data.get("type")),
+            default=data.get("default"),
+            description=str(data.get("description") or ""),
+            options=[str(item) for item in data.get("options", [])],
+        )
+
+
+@dataclass(slots=True)
+class WorkflowSubflow:
+    id: str
+    name: str
+    workflow: dict[str, Any]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "name": self.name, "workflow": self.workflow}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> WorkflowSubflow:
+        return cls(
+            id=str(data["id"]),
+            name=str(data.get("name") or data["id"]),
+            workflow=_normalize_workflow(data.get("workflow")),
+        )
+
+
+@dataclass(slots=True)
+class RuntimeParameterPreset:
+    id: str
+    name: str
+    values: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "name": self.name, "values": self.values}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RuntimeParameterPreset:
+        return cls(
+            id=str(data["id"]),
+            name=str(data.get("name") or data["id"]),
+            values=dict(data.get("values", {})),
+        )
+
+
+@dataclass(slots=True)
 class VisualScript:
     version: str = SCRIPT_VERSION
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     anchors: list[VisualAnchor] = field(default_factory=list)
     actions: list[RecordedAction] = field(default_factory=list)
-    workflow: dict[str, Any] = field(default_factory=lambda: {"nodes": [], "edges": []})
+    parameters: list[RuntimeParameter] = field(default_factory=list)
+    parameter_presets: list[RuntimeParameterPreset] = field(default_factory=list)
+    variables: dict[str, Any] = field(default_factory=dict)
+    subflows: list[WorkflowSubflow] = field(default_factory=list)
+    workflow: dict[str, Any] = field(
+        default_factory=lambda: {"entry": "", "nodes": [], "edges": []}
+    )
     settings: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_SETTINGS))
 
     def to_dict(self) -> dict[str, Any]:
@@ -161,6 +274,10 @@ class VisualScript:
             "created_at": self.created_at,
             "anchors": [anchor.to_dict() for anchor in self.anchors],
             "actions": [action.to_dict() for action in self.actions],
+            "parameters": [parameter.to_dict() for parameter in self.parameters],
+            "parameter_presets": [preset.to_dict() for preset in self.parameter_presets],
+            "variables": self.variables,
+            "subflows": [subflow.to_dict() for subflow in self.subflows],
             "workflow": self.workflow,
             "settings": self.settings,
         }
@@ -174,7 +291,14 @@ class VisualScript:
             created_at=str(data.get("created_at") or datetime.now(UTC).isoformat()),
             anchors=[VisualAnchor.from_dict(item) for item in data.get("anchors", [])],
             actions=[RecordedAction.from_dict(item) for item in data.get("actions", [])],
-            workflow=data.get("workflow") or {"nodes": [], "edges": []},
+            parameters=[RuntimeParameter.from_dict(item) for item in data.get("parameters", [])],
+            parameter_presets=[
+                RuntimeParameterPreset.from_dict(item)
+                for item in data.get("parameter_presets", [])
+            ],
+            variables=dict(data.get("variables", {})),
+            subflows=[WorkflowSubflow.from_dict(item) for item in data.get("subflows", [])],
+            workflow=_normalize_workflow(data.get("workflow")),
             settings=settings,
         )
 
@@ -201,28 +325,68 @@ def has_admin_privileges() -> bool:
         return False
 
 
+class _ExecutionArtifacts:
+    def __init__(self, project_dir: str | Path | None, run_kind: str) -> None:
+        self.run_dir: Path | None = None
+        self.log_path: Path | None = None
+        self.events_path: Path | None = None
+        self._log_lines: list[str] = []
+        self._events: list[dict[str, Any]] = []
+        if project_dir is None:
+            return
+        base_dir = Path(project_dir) / ".playback_runs"
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.run_dir = base_dir / f"{run_kind}_{stamp}_{uuid.uuid4().hex[:6]}"
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.log_path = self.run_dir / "execution.log"
+        self.events_path = self.run_dir / "events.json"
+
+    def add_log(self, message: str) -> None:
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        self._log_lines.append(f"[{timestamp}] {message}")
+
+    def add_event(self, event: dict[str, Any]) -> None:
+        self._events.append(dict(event))
+
+    def save_failure_image(self, name: str, frame: ScreenFrame | None) -> Path | None:
+        if self.run_dir is None or frame is None:
+            return None
+        cv2 = _require_cv2()
+        image_path = self.run_dir / f"{_safe_file_stem(name)}.png"
+        if cv2.imwrite(str(image_path), frame.image):
+            return image_path
+        return None
+
+    def finalize(self) -> None:
+        if self.log_path is not None:
+            self.log_path.write_text("\n".join(self._log_lines), encoding="utf-8")
+        if self.events_path is not None:
+            self.events_path.write_text(
+                json.dumps(self._events, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+
 def build_linear_workflow(script: VisualScript) -> dict[str, Any]:
+    start_node_id = "start_main"
+    end_node_id = "end_main"
     nodes = []
     edges = []
+    previous_id = start_node_id
     for index, action in enumerate(script.actions):
         node_id = action_node_id(index)
         nodes.append(
             {
                 "id": node_id,
+                "node_kind": NODE_ACTION,
                 "action_index": index,
                 "name": action_label(action, script.anchors, index),
-                "x": index * 240,
+                "x": 240 + index * 240,
                 "y": 0,
             }
         )
-        if index + 1 < len(script.actions):
-            edges.append(
-                {
-                    "source": node_id,
-                    "target": action_node_id(index + 1),
-                    "kind": EDGE_SUCCESS,
-                }
-            )
+        edges.append({"source": previous_id, "target": node_id, "kind": EDGE_NEXT})
+        previous_id = node_id
         if action.timeout_policy == TIMEOUT_RETRY_STEP and action.timeout_target_index is not None:
             edges.append(
                 {
@@ -231,7 +395,72 @@ def build_linear_workflow(script: VisualScript) -> dict[str, Any]:
                     "kind": EDGE_TIMEOUT,
                 }
             )
-    return {"nodes": nodes, "edges": edges}
+    nodes.extend(
+        [
+            {"id": start_node_id, "node_kind": NODE_START, "name": "Start", "x": 0, "y": 0},
+            {
+                "id": end_node_id,
+                "node_kind": NODE_END,
+                "name": "End",
+                "x": 240 + len(script.actions) * 240,
+                "y": 0,
+            },
+        ]
+    )
+    edges.append({"source": previous_id, "target": end_node_id, "kind": EDGE_SUCCESS})
+    return {"entry": start_node_id, "nodes": nodes, "edges": edges}
+
+
+def validate_visual_script(script: VisualScript) -> list[str]:
+    issues: list[str] = []
+    parameter_ids = [parameter.id for parameter in script.parameters]
+    if len(set(parameter_ids)) != len(parameter_ids):
+        issues.append("Runtime parameters contain duplicate ids.")
+    preset_ids = [preset.id for preset in script.parameter_presets]
+    if len(set(preset_ids)) != len(preset_ids):
+        issues.append("Parameter presets contain duplicate ids.")
+    for preset in script.parameter_presets:
+        unknown_keys = sorted(set(preset.values) - set(parameter_ids))
+        if unknown_keys:
+            issues.append(
+                f"Parameter preset '{preset.name}' references unknown parameters: "
+                f"{', '.join(unknown_keys)}."
+            )
+
+    anchor_ids = [anchor.id for anchor in script.anchors]
+    if len(set(anchor_ids)) != len(anchor_ids):
+        issues.append("Anchors contain duplicate ids.")
+
+    subflow_ids = [subflow.id for subflow in script.subflows]
+    if len(set(subflow_ids)) != len(subflow_ids):
+        issues.append("Subflows contain duplicate ids.")
+
+    workflows = [
+        (
+            "main",
+            script.workflow if script.workflow.get("nodes") else build_linear_workflow(script),
+        )
+    ]
+    workflows.extend((subflow.name, subflow.workflow) for subflow in script.subflows)
+    known_subflows = set(subflow_ids)
+    derived_variable_ids = set(script.variables)
+    for _workflow_name, workflow in workflows:
+        for node in workflow.get("nodes", []):
+            if _workflow_node_kind(node) == NODE_SET_VARIABLE and node.get("variable_name"):
+                derived_variable_ids.add(str(node.get("variable_name")))
+    for workflow_name, workflow in workflows:
+        issues.extend(
+            _validate_workflow_structure(
+                workflow,
+                workflow_name=workflow_name,
+                actions=script.actions,
+                anchors=script.anchors,
+                parameter_ids=set(parameter_ids),
+                variable_ids=derived_variable_ids,
+                known_subflows=known_subflows,
+            )
+        )
+    return issues
 
 
 def action_node_id(index: int) -> str:
@@ -440,8 +669,8 @@ def match_template(
     return MatchResult(
         found=found,
         confidence=confidence,
-        bbox=bbox if found else None,
-        click_point=click_point_from_match(bbox, click_offset_ratio) if found else None,
+        bbox=bbox,
+        click_point=click_point_from_match(bbox, click_offset_ratio),
         method=MATCH_TEMPLATE,
         message="" if found else f"Template confidence {confidence:.3f} below {threshold:.3f}.",
     )
@@ -504,8 +733,8 @@ def match_orb(
     return MatchResult(
         found=found,
         confidence=confidence,
-        bbox=bbox if found else None,
-        click_point=click_point_from_match(bbox, click_offset_ratio) if found else None,
+        bbox=bbox,
+        click_point=click_point_from_match(bbox, click_offset_ratio),
         method=MATCH_ORB,
         message="" if found else f"ORB confidence {confidence:.3f} below {threshold:.3f}.",
     )
@@ -516,30 +745,20 @@ def dry_run_script(
     screen_frame: ScreenFrame,
     *,
     project_dir: str | Path | None = None,
+    runtime_parameters: dict[str, Any] | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> list[dict[str, Any]]:
-    anchors = {anchor.id: anchor for anchor in script.anchors}
-    results: list[dict[str, Any]] = []
-    for index, action in enumerate(script.actions):
-        result: dict[str, Any] = {"index": index, "type": action.type, "ok": True}
-        if action.type in {CLICK_ANCHOR, WAIT_IMAGE}:
-            if action.anchor_id is None or action.anchor_id not in anchors:
-                result.update(ok=False, message="Missing anchor.")
-            else:
-                match = match_anchor(
-                    screen_frame.image,
-                    anchors[action.anchor_id],
-                    project_dir=project_dir,
-                )
-                result.update(
-                    ok=match.found,
-                    confidence=match.confidence,
-                    method=match.method,
-                    click_point=_add_points(match.click_point, screen_frame.origin)
-                    if match.click_point
-                    else None,
-                    message=match.message,
-                )
-        results.append(result)
+    results, _variables = _execute_script(
+        script,
+        project_dir=project_dir,
+        screen_provider=lambda: screen_frame,
+        input_controller=_DryRunInputController(),
+        stop_event=threading.Event(),
+        dry_run=True,
+        runtime_parameters=runtime_parameters,
+        on_event=on_event,
+        run_kind="dry_run",
+    )
     return results
 
 
@@ -551,95 +770,906 @@ def playback_script(
     input_controller: Any | None = None,
     stop_event: threading.Event | None = None,
     on_log: Callable[[str], None] | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
     dry_run: bool = False,
+    runtime_parameters: dict[str, Any] | None = None,
 ) -> None:
     controller = input_controller or InputController()
     local_stop = stop_event or threading.Event()
     stop_listener = _start_stop_listener(local_stop, script.settings.get("stop_hotkey", "esc"))
-    anchors = {anchor.id: anchor for anchor in script.anchors}
     try:
-        index = 0
-        executed_steps = 0
-        max_steps = max(1000, len(script.actions) * 100)
-        while index < len(script.actions):
-            executed_steps += 1
-            if executed_steps > max_steps:
-                raise PlaybackError("Playback stopped because the workflow appears to be looping.")
-            action = script.actions[index]
-            step_number = index + 1
-            _raise_if_stopped(local_stop)
-            if action.delay_ms > 0:
-                _sleep_ms(action.delay_ms, local_stop)
-            if action.type == WAIT:
-                _sleep_ms(action.timeout_ms, local_stop)
-                index += 1
-            elif action.type == PRESS_KEY and action.key:
-                _log(on_log, f"{step_number}: press {action.key}")
-                if not dry_run:
-                    controller.press_key(action.key)
-                index += 1
-            elif action.type == HOTKEY and action.keys:
-                _log(on_log, f"{step_number}: hotkey {'+'.join(action.keys)}")
-                if not dry_run:
-                    controller.hotkey(action.keys)
-                index += 1
-            elif action.type == SCROLL:
-                amount = int(action.amount or 0)
-                _log(on_log, f"{step_number}: scroll {amount}")
-                if not dry_run:
-                    controller.scroll(amount)
-                index += 1
-            elif action.type in {CLICK_ANCHOR, WAIT_IMAGE}:
-                if action.anchor_id is None or action.anchor_id not in anchors:
-                    raise PlaybackError(f"Action {step_number} references a missing anchor.")
-                try:
-                    point = _wait_for_anchor(
-                        anchors[action.anchor_id],
-                        action.timeout_ms,
-                        action.retry_ms,
-                        screen_provider,
-                        project_dir,
-                        local_stop,
-                    )
-                except PlaybackError as exc:
-                    index = _next_index_after_timeout(
-                        index,
-                        action,
-                        len(script.actions),
-                        on_log,
-                        exc,
-                    )
-                    continue
-                _log(on_log, f"{step_number}: found anchor at {point}")
-                if action.type == CLICK_ANCHOR and not dry_run:
-                    controller.click(point, action.button or "left")
-                index += 1
-            else:
-                raise PlaybackError(f"Unsupported action type: {action.type}")
+        _execute_script(
+            script,
+            project_dir=project_dir,
+            screen_provider=screen_provider,
+            input_controller=controller,
+            stop_event=local_stop,
+            on_log=on_log,
+            dry_run=dry_run,
+            runtime_parameters=runtime_parameters,
+            on_event=on_event,
+            run_kind="dry_run" if dry_run else "playback",
+        )
     finally:
         if stop_listener is not None:
             stop_listener.stop()
 
 
-def _next_index_after_timeout(
-    current_index: int,
-    action: RecordedAction,
-    action_count: int,
+def _execute_script(
+    script: VisualScript,
+    *,
+    project_dir: str | Path | None,
+    screen_provider: Callable[[], ScreenFrame],
+    input_controller: Any,
+    stop_event: threading.Event,
+    on_log: Callable[[str], None] | None = None,
+    dry_run: bool = False,
+    runtime_parameters: dict[str, Any] | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+    run_kind: str = "playback",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    workflow = script.workflow if script.workflow.get("nodes") else build_linear_workflow(script)
+    artifacts = _ExecutionArtifacts(project_dir, run_kind)
+
+    def log_sink(message: str) -> None:
+        artifacts.add_log(message)
+        _log(on_log, message)
+
+    context = {
+        "parameters": _resolve_runtime_parameters(script.parameters, runtime_parameters),
+        "variables": dict(script.variables),
+        "results": [],
+        "subflows": {subflow.id: subflow for subflow in script.subflows},
+        "artifacts": artifacts,
+        "on_event": on_event,
+    }
+    anchors = {anchor.id: anchor for anchor in script.anchors}
+    try:
+        _execute_workflow(
+            workflow,
+            script=script,
+            anchors=anchors,
+            project_dir=project_dir,
+            screen_provider=screen_provider,
+            input_controller=input_controller,
+            stop_event=stop_event,
+            on_log=log_sink,
+            dry_run=dry_run,
+            context=context,
+            workflow_name="main",
+        )
+    except Exception as exc:
+        if isinstance(exc, PlaybackTimeoutError):
+            image_path = artifacts.save_failure_image("timeout_failure", exc.frame)
+            if image_path is not None:
+                log_sink(f"Failure screenshot saved: {image_path}")
+        artifacts.finalize()
+        if artifacts.run_dir is not None:
+            _log(on_log, f"Run artifacts saved: {artifacts.run_dir}")
+        raise
+    artifacts.finalize()
+    if artifacts.run_dir is not None:
+        _log(on_log, f"Run artifacts saved: {artifacts.run_dir}")
+    return context["results"], context["variables"]
+
+
+def _execute_workflow(
+    workflow: dict[str, Any],
+    *,
+    script: VisualScript,
+    anchors: dict[str, VisualAnchor],
+    project_dir: str | Path | None,
+    screen_provider: Callable[[], ScreenFrame],
+    input_controller: Any,
+    stop_event: threading.Event,
     on_log: Callable[[str], None] | None,
-    error: PlaybackError,
-) -> int:
+    dry_run: bool,
+    context: dict[str, Any],
+    workflow_name: str,
+) -> None:
+    node_map = {str(node["id"]): node for node in workflow.get("nodes", []) if "id" in node}
+    if not node_map:
+        return
+    edge_index = _workflow_edge_index(workflow.get("edges", []))
+    current_node_id = _workflow_entry_id(workflow, node_map, workflow.get("edges", []))
+    executed_steps = 0
+    max_steps = max(1000, len(node_map) * 100)
+    while current_node_id:
+        executed_steps += 1
+        if executed_steps > max_steps:
+            raise PlaybackError(
+                f"Playback stopped because workflow '{workflow_name}' appears to be looping."
+            )
+        _raise_if_stopped(stop_event)
+        node = node_map.get(current_node_id)
+        if node is None:
+            raise PlaybackError(f"Workflow node not found: {current_node_id}")
+        node_kind = _workflow_node_kind(node)
+        _emit_workflow_event(
+            context,
+            event_type="enter",
+            workflow_id=workflow.get("id") or workflow_name,
+            workflow_name=workflow_name,
+            node_id=current_node_id,
+            node_kind=node_kind,
+            node_name=str(node.get("name") or current_node_id),
+        )
+        if node_kind == NODE_START:
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                EDGE_NEXT,
+                EDGE_SUCCESS,
+            )
+            continue
+        if node_kind == NODE_END:
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            return
+        if node_kind == NODE_ACTION:
+            try:
+                current_node_id = _execute_action_node(
+                    node,
+                    script=script,
+                    anchors=anchors,
+                    edge_index=edge_index,
+                    project_dir=project_dir,
+                    screen_provider=screen_provider,
+                    input_controller=input_controller,
+                    stop_event=stop_event,
+                    on_log=on_log,
+                    dry_run=dry_run,
+                    context=context,
+                )
+            except Exception:
+                _emit_workflow_event(
+                    context,
+                    event_type="exit",
+                    workflow_id=workflow.get("id") or workflow_name,
+                    workflow_name=workflow_name,
+                    node_id=current_node_id,
+                    node_kind=node_kind,
+                    node_name=str(node.get("name") or current_node_id),
+                    status="error",
+                )
+                raise
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=node["id"],
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            continue
+        if node_kind == NODE_WAIT:
+            wait_ms = int(node.get("wait_ms", node.get("timeout_ms", DEFAULT_TIMEOUT_MS)))
+            _log(on_log, f"{node.get('name') or current_node_id}: wait {wait_ms} ms")
+            if not dry_run:
+                _sleep_ms(wait_ms, stop_event)
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                EDGE_NEXT,
+                EDGE_SUCCESS,
+            )
+            continue
+        if node_kind == NODE_MERGE:
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                EDGE_NEXT,
+                EDGE_SUCCESS,
+            )
+            continue
+        if node_kind == NODE_CONDITION:
+            branch_kind = EDGE_TRUE if _evaluate_condition_node(node, context) else EDGE_FALSE
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status=branch_kind,
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                branch_kind,
+            )
+            continue
+        if node_kind == NODE_LOOP:
+            branch_kind = EDGE_TRUE if _evaluate_condition_node(node, context) else EDGE_DONE
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status=branch_kind,
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                branch_kind,
+                EDGE_FALSE,
+            )
+            continue
+        if node_kind == NODE_IMAGE_CONDITION:
+            branch_kind = _evaluate_image_condition_node(
+                node,
+                anchors=anchors,
+                project_dir=project_dir,
+                screen_provider=screen_provider,
+                stop_event=stop_event,
+                dry_run=dry_run,
+                context=context,
+            )
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status=branch_kind,
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                branch_kind,
+                EDGE_TIMEOUT,
+                EDGE_FALSE,
+            )
+            continue
+        if node_kind == NODE_SET_VARIABLE:
+            _apply_set_variable_node(node, context)
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                EDGE_NEXT,
+                EDGE_SUCCESS,
+            )
+            continue
+        if node_kind == NODE_SUBFLOW:
+            subflow_id = str(node.get("subflow_id") or "")
+            if not subflow_id:
+                raise PlaybackError(f"Subflow node '{current_node_id}' is missing subflow_id.")
+            subflow = context["subflows"].get(subflow_id)
+            if subflow is None:
+                raise PlaybackError(f"Unknown subflow: {subflow_id}")
+            _execute_workflow(
+                dict(subflow.workflow, id=subflow.id),
+                script=script,
+                anchors=anchors,
+                project_dir=project_dir,
+                screen_provider=screen_provider,
+                input_controller=input_controller,
+                stop_event=stop_event,
+                on_log=on_log,
+                dry_run=dry_run,
+                context=context,
+                workflow_name=subflow.name,
+            )
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                EDGE_SUCCESS,
+                EDGE_NEXT,
+            )
+            continue
+        raise PlaybackError(f"Unsupported workflow node type: {node_kind}")
+
+
+def _execute_action_node(
+    node: dict[str, Any],
+    *,
+    script: VisualScript,
+    anchors: dict[str, VisualAnchor],
+    edge_index: dict[str, dict[str, list[str]]],
+    project_dir: str | Path | None,
+    screen_provider: Callable[[], ScreenFrame],
+    input_controller: Any,
+    stop_event: threading.Event,
+    on_log: Callable[[str], None] | None,
+    dry_run: bool,
+    context: dict[str, Any],
+) -> str | None:
+    action_index = int(node.get("action_index", -1))
+    if action_index < 0 or action_index >= len(script.actions):
+        raise PlaybackError(f"Workflow action node references invalid index: {action_index}")
+    action = script.actions[action_index]
+    try:
+        _perform_recorded_action(
+            action,
+            action_index=action_index,
+            anchors=anchors,
+            project_dir=project_dir,
+            screen_provider=screen_provider,
+            input_controller=input_controller,
+            stop_event=stop_event,
+            on_log=on_log,
+            dry_run=dry_run,
+            context=context,
+        )
+    except PlaybackTimeoutError as exc:
+        timeout_target = _workflow_timeout_target(node["id"], action, script, edge_index)
+        if timeout_target is None:
+            raise exc
+        _log(on_log, f"{action_index + 1}: timeout, jumping to {timeout_target}.")
+        return timeout_target
+    return _workflow_next_target(edge_index, node["id"], EDGE_SUCCESS, EDGE_NEXT)
+
+
+def _perform_recorded_action(
+    action: RecordedAction,
+    *,
+    action_index: int,
+    anchors: dict[str, VisualAnchor],
+    project_dir: str | Path | None,
+    screen_provider: Callable[[], ScreenFrame],
+    input_controller: Any,
+    stop_event: threading.Event,
+    on_log: Callable[[str], None] | None,
+    dry_run: bool,
+    context: dict[str, Any],
+) -> None:
+    step_number = action_index + 1
+    if action.delay_ms > 0 and not dry_run:
+        _sleep_ms(action.delay_ms, stop_event)
+    if action.type == WAIT:
+        if not dry_run:
+            _sleep_ms(action.timeout_ms, stop_event)
+        return
+    if action.type == PRESS_KEY and action.key:
+        _log(on_log, f"{step_number}: press {action.key}")
+        if not dry_run:
+            input_controller.press_key(action.key)
+        return
+    if action.type == HOTKEY and action.keys:
+        _log(on_log, f"{step_number}: hotkey {'+'.join(action.keys)}")
+        if not dry_run:
+            input_controller.hotkey(action.keys)
+        return
+    if action.type == SCROLL:
+        amount = int(action.amount or 0)
+        _log(on_log, f"{step_number}: scroll {amount}")
+        if not dry_run:
+            input_controller.scroll(amount)
+        return
+    if action.type not in {CLICK_ANCHOR, WAIT_IMAGE}:
+        raise PlaybackError(f"Unsupported action type: {action.type}")
+    if action.anchor_id is None or action.anchor_id not in anchors:
+        raise PlaybackError(f"Action {step_number} references a missing anchor.")
+    anchor = anchors[action.anchor_id]
+    if dry_run:
+        frame = screen_provider()
+        match = match_anchor(frame.image, anchor, project_dir=project_dir)
+        _emit_anchor_event(
+            context,
+            anchor=anchor,
+            action_index=action_index,
+            action_type=action.type,
+            ok=match.found,
+            match=match,
+            frame_origin=frame.origin,
+        )
+        result = {
+            "index": action_index,
+            "type": action.type,
+            "ok": match.found,
+            "confidence": match.confidence,
+            "method": match.method,
+            "click_point": _add_points(match.click_point, frame.origin)
+            if match.click_point is not None
+            else None,
+            "message": match.message,
+        }
+        context["results"].append(result)
+        if not match.found:
+            raise PlaybackTimeoutError(f"Anchor not found during dry run: {anchor.name}")
+        return
+    try:
+        match, frame = _wait_for_anchor(
+            anchor,
+            action.timeout_ms,
+            action.retry_ms,
+            screen_provider,
+            project_dir,
+            stop_event,
+        )
+    except PlaybackTimeoutError as exc:
+        _emit_anchor_event(
+            context,
+            anchor=anchor,
+            action_index=action_index,
+            action_type=action.type,
+            ok=False,
+            match=exc.match,
+            frame_origin=exc.frame.origin if exc.frame is not None else (0, 0),
+            message=str(exc),
+        )
+        raise
+    point = _add_points(match.click_point, frame.origin)
+    _emit_anchor_event(
+        context,
+        anchor=anchor,
+        action_index=action_index,
+        action_type=action.type,
+        ok=True,
+        match=match,
+        frame_origin=frame.origin,
+    )
+    _log(on_log, f"{step_number}: found anchor at {point}")
+    if action.type == CLICK_ANCHOR:
+        input_controller.click(point, action.button or "left")
+
+
+def _evaluate_condition_node(node: dict[str, Any], context: dict[str, Any]) -> bool:
+    source_type = str(node.get("source_type") or "parameter")
+    source_name = str(node.get("source_name") or node.get("parameter_id") or "")
+    operator = str(node.get("operator") or "truthy")
+    expected_value = node.get("value")
+    current_value = _condition_source_value(source_type, source_name, context)
+    if operator == "equals":
+        return current_value == expected_value
+    if operator == "not_equals":
+        return current_value != expected_value
+    if operator == "contains":
+        return expected_value in current_value if current_value is not None else False
+    if operator == "falsy":
+        return not bool(current_value)
+    return bool(current_value)
+
+
+def _evaluate_image_condition_node(
+    node: dict[str, Any],
+    *,
+    anchors: dict[str, VisualAnchor],
+    project_dir: str | Path | None,
+    screen_provider: Callable[[], ScreenFrame],
+    stop_event: threading.Event,
+    dry_run: bool,
+    context: dict[str, Any],
+) -> str:
+    anchor_id = str(node.get("anchor_id") or "")
+    if not anchor_id or anchor_id not in anchors:
+        raise PlaybackError(f"Image condition references a missing anchor: {anchor_id}")
+    anchor = anchors[anchor_id]
+    timeout_ms = int(node.get("timeout_ms", DEFAULT_TIMEOUT_MS))
+    retry_ms = int(node.get("retry_ms", DEFAULT_RETRY_MS))
+    if dry_run:
+        frame = screen_provider()
+        match = match_anchor(frame.image, anchor, project_dir=project_dir)
+        _emit_anchor_event(
+            context,
+            anchor=anchor,
+            action_index=None,
+            action_type=WAIT_IMAGE,
+            ok=match.found,
+            match=match,
+            frame_origin=frame.origin,
+        )
+        return EDGE_FOUND if match.found else EDGE_NOT_FOUND
+    try:
+        match, frame = _wait_for_anchor(
+            anchor,
+            timeout_ms,
+            retry_ms,
+            screen_provider,
+            project_dir,
+            stop_event,
+        )
+    except PlaybackTimeoutError as exc:
+        _emit_anchor_event(
+            context,
+            anchor=anchor,
+            action_index=None,
+            action_type=WAIT_IMAGE,
+            ok=False,
+            match=exc.match,
+            frame_origin=exc.frame.origin if exc.frame is not None else (0, 0),
+            message=str(exc),
+        )
+        return EDGE_TIMEOUT
+    _emit_anchor_event(
+        context,
+        anchor=anchor,
+        action_index=None,
+        action_type=WAIT_IMAGE,
+        ok=True,
+        match=match,
+        frame_origin=frame.origin,
+    )
+    return EDGE_FOUND
+
+
+def _apply_set_variable_node(node: dict[str, Any], context: dict[str, Any]) -> None:
+    variable_name = str(node.get("variable_name") or "")
+    if not variable_name:
+        raise PlaybackError("Set-variable node is missing variable_name.")
+    source_type = str(node.get("source_type") or "literal")
+    if source_type == "parameter":
+        value = context["parameters"].get(str(node.get("source_name") or ""))
+    elif source_type == "variable":
+        value = context["variables"].get(str(node.get("source_name") or ""))
+    else:
+        value = node.get("value")
+    context["variables"][variable_name] = value
+
+
+def _condition_source_value(
+    source_type: str,
+    source_name: str,
+    context: dict[str, Any],
+) -> Any:
+    if source_type == "variable":
+        return context["variables"].get(source_name)
+    return context["parameters"].get(source_name)
+
+
+def _workflow_timeout_target(
+    current_node_id: str,
+    action: RecordedAction,
+    script: VisualScript,
+    edge_index: dict[str, dict[str, list[str]]],
+) -> str | None:
+    timeout_targets = edge_index.get(current_node_id, {}).get(EDGE_TIMEOUT, [])
+    if timeout_targets:
+        return timeout_targets[0]
     policy = _normalize_timeout_policy(action.timeout_policy)
     if policy == TIMEOUT_STOP:
-        raise error
+        return None
     if policy == TIMEOUT_RETRY_STEP:
-        target = action.timeout_target_index
-        if target is None or target < 0 or target >= action_count:
-            message = f"Invalid timeout target step for action {current_index + 1}."
-            raise PlaybackError(message) from error
-        _log(on_log, f"{current_index + 1}: timeout, jumping to step {target + 1}.")
-        return target
-    _log(on_log, f"{current_index + 1}: timeout, continuing to next step.")
-    return current_index + 1
+        target_index = action.timeout_target_index
+        if target_index is None or target_index < 0 or target_index >= len(script.actions):
+            raise PlaybackError("Invalid timeout target step configured for action.")
+        return action_node_id(target_index)
+    return _workflow_next_target(edge_index, current_node_id, EDGE_SUCCESS, EDGE_NEXT)
+
+
+def _workflow_edge_index(edges: list[dict[str, Any]]) -> dict[str, dict[str, list[str]]]:
+    index: dict[str, dict[str, list[str]]] = {}
+    for edge in edges:
+        source = str(edge.get("source") or "")
+        target = str(edge.get("target") or "")
+        kind = str(edge.get("kind") or EDGE_NEXT)
+        if not source or not target:
+            continue
+        index.setdefault(source, {}).setdefault(kind, []).append(target)
+    return index
+
+
+def _workflow_entry_id(
+    workflow: dict[str, Any],
+    node_map: dict[str, dict[str, Any]],
+    edges: list[dict[str, Any]],
+) -> str | None:
+    entry = str(workflow.get("entry") or "")
+    if entry and entry in node_map:
+        return entry
+    for node_id, node in node_map.items():
+        if _workflow_node_kind(node) == NODE_START:
+            return node_id
+    incoming = {str(edge.get("target")) for edge in edges if edge.get("target")}
+    for node_id in node_map:
+        if node_id not in incoming:
+            return node_id
+    return next(iter(node_map), None)
+
+
+def _workflow_node_kind(node: dict[str, Any]) -> str:
+    if "action_index" in node:
+        return NODE_ACTION
+    return str(node.get("node_kind") or NODE_CONDITION)
+
+
+def _workflow_next_target(
+    edge_index: dict[str, dict[str, list[str]]],
+    source_id: str,
+    *preferred_kinds: str,
+) -> str | None:
+    kinds = edge_index.get(source_id, {})
+    for kind in preferred_kinds:
+        targets = kinds.get(kind)
+        if targets:
+            return targets[0]
+    for targets in kinds.values():
+        if targets:
+            return targets[0]
+    return None
+
+
+def _resolve_runtime_parameters(
+    parameters: list[RuntimeParameter],
+    runtime_values: dict[str, Any] | None,
+) -> dict[str, Any]:
+    values = dict(runtime_values or {})
+    resolved = {}
+    for parameter in parameters:
+        raw_value = values.get(parameter.id, parameter.default)
+        resolved[parameter.id] = _coerce_runtime_value(parameter.type, raw_value, parameter.default)
+    for key, value in values.items():
+        if key not in resolved:
+            resolved[key] = value
+    return resolved
+
+
+def _emit_anchor_event(
+    context: dict[str, Any],
+    *,
+    anchor: VisualAnchor,
+    action_index: int | None,
+    action_type: str,
+    ok: bool,
+    match: MatchResult | None,
+    frame_origin: tuple[int, int],
+    message: str = "",
+) -> None:
+    bbox = None
+    click_point = None
+    if match is not None:
+        bbox = _offset_bbox(match.bbox, frame_origin)
+        click_point = _add_points(match.click_point, frame_origin)
+    event = {
+        "kind": "anchor_match",
+        "ok": ok,
+        "action_index": action_index,
+        "action_type": action_type,
+        "anchor_id": anchor.id,
+        "anchor_name": anchor.name,
+        "bbox": bbox,
+        "click_point": click_point,
+        "confidence": match.confidence if match is not None else 0.0,
+        "method": match.method if match is not None else anchor.match_method,
+        "message": message or (match.message if match is not None else ""),
+    }
+    artifacts: _ExecutionArtifacts | None = context.get("artifacts")
+    if artifacts is not None:
+        artifacts.add_event(event)
+    callback = context.get("on_event")
+    if callback is not None:
+        callback(event)
+
+
+def _emit_workflow_event(
+    context: dict[str, Any],
+    *,
+    event_type: str,
+    workflow_id: str,
+    workflow_name: str,
+    node_id: str,
+    node_kind: str,
+    node_name: str,
+    status: str = "",
+) -> None:
+    event = {
+        "kind": "workflow_node",
+        "event": event_type,
+        "workflow_id": workflow_id,
+        "workflow_name": workflow_name,
+        "node_id": node_id,
+        "node_kind": node_kind,
+        "node_name": node_name,
+        "status": status,
+    }
+    artifacts: _ExecutionArtifacts | None = context.get("artifacts")
+    if artifacts is not None:
+        artifacts.add_event(event)
+    callback = context.get("on_event")
+    if callback is not None:
+        callback(event)
+
+
+def _validate_workflow_structure(
+    workflow: dict[str, Any],
+    *,
+    workflow_name: str,
+    actions: list[RecordedAction],
+    anchors: list[VisualAnchor],
+    parameter_ids: set[str],
+    variable_ids: set[str],
+    known_subflows: set[str],
+) -> list[str]:
+    issues: list[str] = []
+    node_map = {str(node.get("id")): node for node in workflow.get("nodes", []) if node.get("id")}
+    if not node_map:
+        return issues
+    entry = _workflow_entry_id(workflow, node_map, workflow.get("edges", []))
+    if not entry or entry not in node_map:
+        issues.append(f"Workflow '{workflow_name}' is missing a valid entry node.")
+    start_nodes = [
+        node_id for node_id, node in node_map.items() if _workflow_node_kind(node) == NODE_START
+    ]
+    if len(start_nodes) != 1:
+        issues.append(f"Workflow '{workflow_name}' must contain exactly one start node.")
+
+    anchor_ids = {anchor.id for anchor in anchors}
+    incoming: dict[str, int] = {node_id: 0 for node_id in node_map}
+    outgoing: dict[str, int] = {node_id: 0 for node_id in node_map}
+    edge_index = _workflow_edge_index(workflow.get("edges", []))
+    for edge in workflow.get("edges", []):
+        source = str(edge.get("source") or "")
+        target = str(edge.get("target") or "")
+        if source not in node_map:
+            issues.append(f"Workflow '{workflow_name}' has an edge from unknown node '{source}'.")
+            continue
+        if target not in node_map:
+            issues.append(f"Workflow '{workflow_name}' has an edge to unknown node '{target}'.")
+            continue
+        outgoing[source] += 1
+        incoming[target] += 1
+
+    for node_id, node in node_map.items():
+        node_kind = _workflow_node_kind(node)
+        if node_kind == NODE_ACTION:
+            action_index = int(node.get("action_index", -1))
+            if action_index < 0 or action_index >= len(actions):
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' action node '{node_id}' references invalid action "
+                    f"{action_index}."
+                )
+                continue
+            action = actions[action_index]
+            if action.anchor_id and action.anchor_id not in anchor_ids:
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' action node '{node_id}' references missing anchor "
+                    f"'{action.anchor_id}'."
+                )
+        elif node_kind == NODE_IMAGE_CONDITION:
+            anchor_id = str(node.get("anchor_id") or "")
+            if not anchor_id or anchor_id not in anchor_ids:
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' image-condition node '{node_id}' references missing "
+                    "anchor."
+                )
+        elif node_kind in {NODE_CONDITION, NODE_LOOP}:
+            source_name = str(node.get("source_name") or "")
+            source_type = str(node.get("source_type") or "parameter")
+            if source_type == "parameter" and source_name and source_name not in parameter_ids:
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' condition node '{node_id}' references unknown parameter "
+                    f"'{source_name}'."
+                )
+            if source_type == "variable" and source_name and source_name not in variable_ids:
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' condition node '{node_id}' references unknown variable "
+                    f"'{source_name}'."
+                )
+        elif node_kind == NODE_SUBFLOW:
+            subflow_id = str(node.get("subflow_id") or "")
+            if not subflow_id or subflow_id not in known_subflows:
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' subflow node '{node_id}' references unknown subflow."
+                )
+        elif node_kind == NODE_SET_VARIABLE:
+            variable_name = str(node.get("variable_name") or "")
+            if not variable_name:
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' set-variable node '{node_id}' is missing variable_name."
+                )
+        elif node_kind not in {
+            NODE_START,
+            NODE_END,
+            NODE_WAIT,
+            NODE_MERGE,
+        }:
+            issues.append(
+                f"Workflow '{workflow_name}' contains unsupported node type '{node_kind}'."
+            )
+
+        if node_kind != NODE_END and outgoing.get(node_id, 0) == 0:
+            issues.append(f"Workflow '{workflow_name}' node '{node_id}' has no outgoing edge.")
+        if node_kind != NODE_START and incoming.get(node_id, 0) == 0:
+            issues.append(f"Workflow '{workflow_name}' node '{node_id}' is unreachable.")
+
+        if node_kind == NODE_CONDITION:
+            if not edge_index.get(node_id, {}).get(EDGE_TRUE):
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' condition node '{node_id}' is missing a true branch."
+                )
+            if not edge_index.get(node_id, {}).get(EDGE_FALSE):
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' condition node '{node_id}' is missing a false branch."
+                )
+        if node_kind == NODE_LOOP:
+            if not edge_index.get(node_id, {}).get(EDGE_TRUE):
+                issues.append(
+                    f"Workflow '{workflow_name}' loop node '{node_id}' is missing a body branch."
+                )
+            if not edge_index.get(node_id, {}).get(EDGE_DONE):
+                issues.append(
+                    f"Workflow '{workflow_name}' loop node '{node_id}' is missing a done branch."
+                )
+    return issues
+
+
+class _DryRunInputController:
+    def press_key(self, key: str) -> None:
+        return None
+
+    def hotkey(self, keys: list[str]) -> None:
+        return None
+
+    def click(self, point: tuple[int, int], button: str = "left") -> None:
+        return None
+
+    def scroll(self, amount: int) -> None:
+        return None
 
 
 class InputController:
@@ -1337,18 +2367,28 @@ def _wait_for_anchor(
     screen_provider: Callable[[], ScreenFrame],
     project_dir: str | Path | None,
     stop_event: threading.Event,
-) -> tuple[int, int]:
+) -> tuple[MatchResult, ScreenFrame]:
     deadline = time.monotonic() + timeout_ms / 1000
     last_message = ""
+    last_frame: ScreenFrame | None = None
+    last_result: MatchResult | None = None
     while time.monotonic() <= deadline:
         _raise_if_stopped(stop_event)
         frame = screen_provider()
+        last_frame = frame
         result = match_anchor(frame.image, anchor, project_dir=project_dir)
+        last_result = result
         if result.found and result.click_point is not None:
-            return _add_points(result.click_point, frame.origin)
+            return result, frame
         last_message = result.message
         _sleep_ms(retry_ms, stop_event)
-    raise PlaybackError(f"Anchor not found before timeout: {anchor.name}. {last_message}")
+    raise PlaybackTimeoutError(
+        f"Anchor not found before timeout: {anchor.name}. {last_message}",
+        frame=last_frame,
+        match=last_result,
+        anchor_id=anchor.id,
+        anchor_name=anchor.name,
+    )
 
 
 def _start_stop_listener(stop_event: threading.Event, stop_key: str) -> Any | None:
@@ -1404,10 +2444,44 @@ def _float_pair(value: Any, fallback: tuple[float, float]) -> tuple[float, float
     return (float(value[0]), float(value[1]))
 
 
+def _normalize_workflow(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {"entry": "", "nodes": [], "edges": []}
+    return {
+        "entry": str(value.get("entry") or ""),
+        "nodes": list(value.get("nodes", [])),
+        "edges": list(value.get("edges", [])),
+    }
+
+
 def _optional_int(value: Any) -> int | None:
     if value is None or value == "":
         return None
     return int(value)
+
+
+def _normalize_parameter_type(value: Any) -> str:
+    parameter_type = str(value or PARAM_BOOL)
+    if parameter_type in {PARAM_BOOL, PARAM_STRING, PARAM_NUMBER}:
+        return parameter_type
+    return PARAM_STRING
+
+
+def _coerce_runtime_value(parameter_type: str, value: Any, fallback: Any) -> Any:
+    if value is None:
+        value = fallback
+    if parameter_type == PARAM_BOOL:
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "on"}
+        return bool(value)
+    if parameter_type == PARAM_NUMBER:
+        if value in ("", None):
+            return fallback if fallback is not None else 0
+        if isinstance(value, (int, float)):
+            return value
+        text = str(value)
+        return float(text) if "." in text else int(text)
+    return "" if value is None else str(value)
 
 
 def _normalize_timeout_policy(value: Any) -> str:
@@ -1448,6 +2522,15 @@ def _add_points(point: tuple[int, int] | None, origin: tuple[int, int]) -> tuple
     if point is None:
         return None
     return (point[0] + origin[0], point[1] + origin[1])
+
+
+def _offset_bbox(
+    bbox: tuple[int, int, int, int] | None,
+    origin: tuple[int, int],
+) -> tuple[int, int, int, int] | None:
+    if bbox is None:
+        return None
+    return (bbox[0] + origin[0], bbox[1] + origin[1], bbox[2], bbox[3])
 
 
 def _log(on_log: Callable[[str], None] | None, message: str) -> None:
