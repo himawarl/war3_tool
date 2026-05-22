@@ -1,0 +1,285 @@
+﻿id,clean_name,name,class,level,goldcost,lumbercost,file,abilList
+afac,阿利亚之笛,阿利亚之笛,Permanent,4,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIar
+ajen,古之忍耐姜歌,古之忍耐姜歌,Permanent,5,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIae
+amrc,召唤护身符,召唤护身符,Miscellaneous,,250,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIrt
+anfg,远古雕像,远古雕像,Miscellaneous,,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIi1
+ankh,重生十字章,重生十字章,Charged,5,800,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIrc
+arsc,神秘卷轴,神秘卷轴,Miscellaneous,,1000,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIdb
+arsh,芒硝护盾,芒硝护盾,Miscellaneous,,3500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AId5,AIdd"
+asbl,刺客佩刀,刺客佩刀,Miscellaneous,,2000,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIsz,AItj"
+axas,先祖权杖,先祖权杖,Miscellaneous,,3000,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIsh,AIae"
+azhr,埃苏尼之心,埃苏尼之心,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+belv,奎尔萨拉斯之靴 +6,奎尔萨拉斯之靴 +6,Permanent,4,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIa6
+bfhr,血羽之心,血羽之心,Miscellaneous,,2500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIaz
+bgst,巨人力量腰带+6,巨人力量腰带+6,Permanent,4,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIs6
+blba,剑刃护甲,剑刃护甲,Miscellaneous,,3500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AId7,AIad"
+brac,神秘腰带,神秘腰带,Permanent,4,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIsr
+brag,敏捷腰带,敏捷腰带,Miscellaneous,,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIa1
+bspd,速度之靴,速度之靴,Permanent,2,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIms
+btst,战斗标准,战斗标准,Miscellaneous,,1000,,Objects\InventoryItems\BattleStandard\BattleStandard.mdl,AIfx
+bzbe,空瓶,空瓶,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+bzbf,盛满泉水的瓶子,盛满泉水的瓶子,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+ccmd,统治权杖,统治权杖,Miscellaneous,,1000,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIco
+ches,奶酪,奶酪,Campaign,,250,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+ciri,法师长袍 +6,法师长袍 +6,Permanent,4,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIi6
+ckng,国王之冠 +5,国王之冠 +5,Artifact,8,1000,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIx5
+clfm,火焰风衣,火焰风衣,Permanent,5,600,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIcf
+clsd,影子风衣,影子风衣,Permanent,1,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,Ashm
+cnhn,赛纳留斯的号角,赛纳留斯的号角,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"Arel,AIl1"
+cnob,贵族圆环,贵族圆环,Permanent,2,175,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIx2
+cosl,灵魂之球,灵魂之球,Miscellaneous,,10000,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIrx
+crdt,死亡领主皇冠,死亡领主皇冠,Miscellaneous,,6400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIfz,AIlf,AImz"
+crys,水晶球,水晶球,Permanent,5,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIta
+desc,科勒恩的逃脱匕首,科勒恩的逃脱匕首,Artifact,7,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIbk
+dkfw,雷霆水桶,雷霆水桶,Campaign,,200,,Buildings\Other\BarrelsUnit0\BarrelsUnit0.mdl,
+dphe,雷霆凤凰蛋,雷霆凤凰蛋,Campaign,,200,,Units\Human\Phoenix\PhoenixEgg.mdl,
+drph,德鲁伊布袋,德鲁伊布袋,Miscellaneous,,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIi1
+dsum,召唤钻石,召唤钻石,Permanent,4,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AUds
+dthb,雷电花芯,雷电花芯,Campaign,,200,,Objects\InventoryItems\Shimmerweed\Shimmerweed.mdl,
+dtsb,德雷克萨尔魔法书,德雷克萨尔魔法书,Miscellaneous,,3350,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AItp,AImv,AIsr"
+dust,尘土之影,尘土之影,Miscellaneous,1,75,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AItb
+engs,魔法宝石,魔法宝石,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+envl,魔法小瓶,魔法小瓶,Miscellaneous,,450,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIp3
+esaz,埃苏尼之精髓,埃苏尼之精髓,Miscellaneous,,600,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIh3
+evtl,闪避护符,闪避护符,Permanent,3,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIev
+fgdg,恶魔雕像,恶魔雕像,Charged,6,750,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIfu
+fgfh,长钉衣领,长钉衣领,Charged,4,450,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIfh
+fgrd,红龙之卵,红龙之卵,Charged,4,450,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIfd
+fgrg,岩石印记,岩石印记,Charged,4,450,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIfr
+fgsk,死亡之书,死亡之书,Charged,4,450,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIfs
+fgun,信号枪,信号枪,Miscellaneous,,125,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIfa
+flag,人族旗帜,人族旗帜,Miscellaneous,,1000,,Objects\InventoryItems\HumanCaptureFlag\HumanCaptureFlag.mdl,AIfm
+frgd,霜冻守卫,霜冻守卫,Miscellaneous,,1400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIft,AId5"
+frhg,火焰手套,火焰手套,Miscellaneous,,3500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AId5,AIs2"
+fwss,冰霜巨龙头骨护盾,冰霜巨龙头骨护盾,Miscellaneous,,750,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AId2,AIsr"
+gcel,加速手套,加速手套,Permanent,2,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIsx
+gemt,显形宝石,显形宝石,Miscellaneous,2,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,Adt1
+gfor,防御浮雕,防御浮雕,PowerUp,,200,,Objects\InventoryItems\Glyph\Glyph.mdl,AIgf
+gldo,基尔加丹之球,基尔加丹之球,Miscellaneous,,450,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIgd
+glsk,古尔丹之颅,古尔丹之颅,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+gmfr,宝石碎片,宝石碎片,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+gobm,地精地雷,地精地雷,Miscellaneous,,225,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIpm
+gold,金币,金币,PowerUp,,150,,Objects\InventoryItems\PotofGold\PotofGold.mdl,AIgo
+gomn,全知浮雕,全知浮雕,PowerUp,,300,,Objects\InventoryItems\Glyph\Glyph.mdl,AIrv
+gopr,净化浮雕,净化浮雕,Campaign,,250,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+grsl,灵魂宝物,灵魂宝物,Miscellaneous,,1350,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIpx
+gsou,灵魂宝石,灵魂宝石,Miscellaneous,,1000,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIso
+guvi,夜视浮雕,夜视浮雕,PowerUp,,125,,Objects\InventoryItems\Glyph\Glyph.mdl,AIgu
+gvsm,法术大师手套,法术大师手套,Miscellaneous,,1400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIcm,AIi6"
+hbth,战舰之舵,战舰之舵,Miscellaneous,,4200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIxk,AIa4,AIs4"
+hcun,灵巧头巾,灵巧头巾,Permanent,5,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIa4,AIi4"
+hlst,医疗石,医疗石,Charged,4,450,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIh2,Arll"
+horl,稀有神器,稀有神器,Miscellaneous,,950,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIae
+hslv,医疗剂,医疗剂,Purchasable,1,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIrl
+hval,英勇面具,英勇面具,Permanent,5,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIs4,AIa4"
+infs,恶魔岩石,恶魔岩石,Charged,6,750,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIin
+iwbr,铁树枝干,铁树枝干,Miscellaneous,,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIs1
+jdrn,灵巧指环,灵巧指环,Miscellaneous,,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIa1
+jpnt,给吉安娜?普罗德摩尔的便条,给吉安娜?普罗德摩尔的便条,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+k3m1,月亮水晶,月亮水晶,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+k3m2,三月之钥的另外一个部分,三月之钥的另外一个部分,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+k3m3,三月之钥,三月之钥,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+kgal,麦酒桶,麦酒桶,Miscellaneous,,850,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIrm,Arel"
+klmm,远古战斧,远古战斧,Miscellaneous,,7500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AItx,AIva"
+kpin,卡嘉长萧,卡嘉长萧,Permanent,5,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIba
+ktrm,泰瑞纳斯国王的骨灰瓮,泰瑞纳斯国王的骨灰瓮,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+kybl,鲜血钥匙,鲜血钥匙,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+kygh,魔鬼钥匙,魔鬼钥匙,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+kymn,月之钥匙,月之钥匙,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+kysn,太阳钥匙,太阳钥匙,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+ledg,吉拉德的帐本,吉拉德的帐本,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+lgdh,毁灭之角,毁灭之角,Permanent,4,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIau
+lhst,风暴狮角,风暴狮角,Permanent,4,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIad
+lmbr,木材堆,木材堆,PowerUp,,150,,Objects\InventoryItems\BundleofLumber\BundleofLumber.mdl,AIlu
+lnrn,雄狮之戒,雄狮之戒,Miscellaneous,,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIa1
+lure,怪兽诱捕守卫,怪兽诱捕守卫,Miscellaneous,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AImo
+manh,生命手册,生命手册,PowerUp,1,200,,Objects\InventoryItems\tome\tome.mdl,AImh
+mcou,勇气勋章,勇气勋章,Permanent,5,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIs4,AIi4"
+mcri,机械类的小玩艺,机械类的小玩艺,Purchasable,1,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,Amec
+mgtk,魔法钥匙串,魔法钥匙串,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+mlst,力量之锤,力量之锤,Miscellaneous,,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIs1
+mnsf,心灵权杖,心灵权杖,Miscellaneous,,1800,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AI2m,AIba"
+mnst,魔法石,魔法石,Charged,4,450,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIm2,AIrn"
+modt,死亡面罩,死亡面罩,Artifact,8,1000,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIva
+moon,月亮石,月亮石,Purchasable,1,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIct
+mort,莫哥林的报告,莫哥林的报告,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+nflg,暗夜精灵族旗帜,暗夜精灵族旗帜,Miscellaneous,,1000,,Objects\InventoryItems\NightElfCaptureFlag\NightElfCaptureFlag.mdl,AIfn
+nspi,魔法免疫项链,魔法免疫项链,Miscellaneous,,1000,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AImx
+ocor,腐蚀之球,腐蚀之球,Miscellaneous,3,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIcb
+odef,黑暗之球,黑暗之球,Permanent,6,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIdf
+ofir,火焰之球,火焰之球,Miscellaneous,3,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIfb
+oflg,兽族旗帜,兽族旗帜,Miscellaneous,,1000,,Objects\InventoryItems\OrcCaptureFlag\OrcCaptureFlag.mdl,AIfo
+ofro,霜冻之球,霜冻之球,Artifact,7,800,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIob
+oli2,闪电之球,闪电之球,Miscellaneous,3,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIll
+olig,闪电之球,闪电之球,Miscellaneous,,450,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIlb,AIlp"
+oslo,减速之球,减速之球,Miscellaneous,,550,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIsb
+oven,毒液之球,毒液之球,Miscellaneous,3,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIpb,Apo2"
+pams,抗体药水,抗体药水,Miscellaneous,,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIxs
+pclr,净化药水,净化药水,Purchasable,,160,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIpr
+pdiv,神圣药水,神圣药水,Charged,5,600,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIdv
+penr,能量垂饰,能量垂饰,Permanent,3,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AImb
+pghe,大生命药水,大生命药水,Charged,3,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIh2
+pgin,大隐形药水,大隐形药水,Miscellaneous,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIv2
+pgma,大魔法药水,大魔法药水,Charged,3,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIm2
+phea,生命药水,生命药水,Purchasable,1,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIh1
+phlt,李维特,李维特,Campaign,,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+pinv,隐形药水,隐形药水,Purchasable,1,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIv1
+plcl,小净化药水,小净化药水,Purchasable,,70,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIpl
+pman,魔法药水,魔法药水,Purchasable,1,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIm1
+pmna,魔法垂饰,魔法垂饰,Permanent,6,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIbm
+pnvl,较小的无敌药水,较小的无敌药水,Purchasable,2,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIvl
+pnvu,无敌药水,无敌药水,Charged,3,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIvu
+pomn,全知药水,全知药水,Charged,,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIrv
+pres,恢复药水,恢复药水,Charged,5,600,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIre
+prvt,生命护身符,生命护身符,Permanent,3,350,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIlf
+pspd,速度药水,速度药水,Miscellaneous,1,75,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIsp
+rag1,敏捷便鞋  +3,敏捷便鞋  +3,Permanent,1,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIa3
+ram1,大魔法师指环,大魔法师指环,Miscellaneous,1,125,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIx1
+ram2,大魔法师指环,大魔法师指环,Miscellaneous,2,300,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIx2
+ram3,大魔法师指环,大魔法师指环,Miscellaneous,3,550,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIx3
+ram4,大魔法师指环,大魔法师指环,Miscellaneous,4,750,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIx3,AIba"
+rat3,攻击之爪 +3,攻击之爪 +3,Miscellaneous,,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIat
+rat6,攻击之爪 +6,攻击之爪 +6,Permanent,2,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIt6
+rat9,攻击之爪 +9,攻击之爪 +9,Permanent,3,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIt9
+ratc,攻击之爪 +12,攻击之爪 +12,Permanent,5,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AItc
+ratf,攻击之爪 +15,攻击之爪 +15,Artifact,7,800,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AItf
+rde0,守护指环 +1,守护指环 +1,Miscellaneous,,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AId1
+rde1,守护指环 +2,守护指环 +2,Permanent,2,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AId2
+rde2,守护指环 +3,守护指环 +3,Permanent,3,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AId3
+rde3,守护指环 +4,守护指环 +4,Permanent,6,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AId4
+rde4,守护指环 +5,守护指环 +5,Artifact,7,800,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AId5
+rdis,驱魔神符,驱魔神符,PowerUp,,75,,Objects\InventoryItems\runicobject\runicobject.mdl,APdi
+rej1,小型恢复药水,小型恢复药水,Miscellaneous,1,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIp1
+rej2,小型恢复药水,小型恢复药水,Miscellaneous,2,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIp2
+rej3,恢复药水,恢复药水,Charged,2,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIp3
+rej4,大型恢复药水,大型恢复药水,Miscellaneous,4,450,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIp4
+rej5,小型恢复卷轴,小型恢复卷轴,Miscellaneous,5,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIp5
+rej6,大型恢复卷轴,大型恢复卷轴,Miscellaneous,6,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIp6
+rhe1,小型治疗神符,小型治疗神符,PowerUp,,100,,Objects\InventoryItems\runicobject\runicobject.mdl,APh1
+rhe2,治疗神符,治疗神符,PowerUp,,200,,Objects\InventoryItems\runicobject\runicobject.mdl,APh2
+rhe3,大型治疗神符,大型治疗神符,PowerUp,,300,,Objects\InventoryItems\runicobject\runicobject.mdl,APh3
+rhth,卡嘉医疗宝石,卡嘉医疗宝石,Permanent,6,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIl2
+rin1,智力斗篷 +3,智力斗篷 +3,Permanent,1,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIi3
+rlif,恢复指环,恢复指环,Permanent,3,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,Arel
+rma2,大型魔法神符,大型魔法神符,PowerUp,,300,,Objects\InventoryItems\runicobject\runicobject.mdl,APmg
+rman,魔法神符,魔法神符,PowerUp,,100,,Objects\InventoryItems\runicobject\runicobject.mdl,APmr
+rnec,巫术妖棍,巫术妖棍,Purchasable,1,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIrd
+rnsp,优越之戒,优越之戒,Miscellaneous,,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIx1
+rots,海之权杖,海之权杖,Miscellaneous,,1000,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIwm,AIx2"
+rre1,小型复活神符,小型复活神符,PowerUp,,100,,Objects\InventoryItems\runicobject\runicobject.mdl,APrl
+rre2,大型复活神符,大型复活神符,PowerUp,,300,,Objects\InventoryItems\runicobject\runicobject.mdl,APrr
+rreb,重生神符,重生神符,PowerUp,,250,,Objects\InventoryItems\runicobject\runicobject.mdl,AIrb
+rres,恢复神符,恢复神符,PowerUp,,250,,Objects\InventoryItems\runicobject\runicobject.mdl,APra
+rspd,速度神符,速度神符,PowerUp,,200,,Objects\InventoryItems\runicobject\runicobject.mdl,APsa
+rspl,灵魂锁链神符,灵魂锁链神符,PowerUp,,150,,Objects\InventoryItems\runicobject\runicobject.mdl,Aspp
+rsps,护盾神符,护盾神符,PowerUp,,300,,Objects\InventoryItems\runicobject\runicobject.mdl,ANse
+rst1,食人鬼手套 +3,食人鬼手套 +3,Permanent,1,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIs3
+rugt,神秘手套,神秘手套,Miscellaneous,,725,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AId3,AIs3"
+rump,生锈的矿铲,生锈的矿铲,Miscellaneous,,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AItg,AIbx"
+rwat,岗哨神符,岗哨神符,PowerUp,,75,,Objects\InventoryItems\runicobject\runicobject.mdl,APwt
+rwiz,艺人面罩,艺人面罩,Permanent,4,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIrm
+sand,操作死尸卷轴,操作死尸卷轴,Charged,6,750,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIan
+sbch,天灾骨钟,天灾骨钟,Permanent,4,450,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIav
+sbok,魔法书,魔法书,Miscellaneous,,325,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,Aspb
+schl,医疗权杖,医疗权杖,Miscellaneous,,4200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIhl,AIgx"
+sclp,秘密关卡激活,秘密关卡激活,Campaign,,75,,Objects\InventoryItems\QuestionMark\QuestionMark.mdl,
+scul,邪恶军团卷轴,邪恶军团卷轴,Miscellaneous,,950,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIan
+sehr,赛瑞诺克斯之心,赛瑞诺克斯之心,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+sfog,乌云号角,乌云号角,Miscellaneous,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIfg
+shar,冰冻碎片,冰冻碎片,Charged,6,750,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIir
+shas,速度卷轴,速度卷轴,Purchasable,1,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIsa
+shcw,萨满利爪,萨满利爪,Miscellaneous,,950,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIlx
+shdt,死亡领主护盾,死亡领主护盾,Miscellaneous,,9000,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIlf,AImz,AId0,AIcf"
+shea,医疗卷轴,医疗卷轴,Purchasable,2,250,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIha
+shen,施魔护盾,施魔护盾,Miscellaneous,,650,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AId2,AIlz"
+shhn,荣誉护盾,荣誉护盾,Miscellaneous,,3350,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AId8,AIcd"
+shrs,烤肉,烤肉,Miscellaneous,,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIhx
+shtm,萨满图腾,萨满图腾,Miscellaneous,,600,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIps
+shwd,荧光草,荧光草,Campaign,,200,,Objects\InventoryItems\Shimmerweed\Shimmerweed.mdl,
+silk,蜘蛛丝饰针,蜘蛛丝饰针,Purchasable,,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIwb
+skrt,骸骨宝物,骸骨宝物,Campaign,,250,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+sksh,防护面具,防护面具,Miscellaneous,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIs1
+skul,献祭头骨,献祭头骨,Purchasable,1,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,Ablp
+sman,魔法卷轴,魔法卷轴,Purchasable,2,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AImr
+sneg,否决权杖,否决权杖,Purchasable,2,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIds
+sor1,影子之球 +1,影子之球 +1,Miscellaneous,,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AItg,AIdn"
+sor2,影子之球 +2,影子之球 +2,Miscellaneous,,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIth,AIdn"
+sor3,影子之球 +3,影子之球 +3,Miscellaneous,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIat,AIdn"
+sor4,影子之球 +4,影子之球 +4,Miscellaneous,,300,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIti,AId1,AIdn"
+sor5,影子之球 +5,影子之球 +5,Miscellaneous,,350,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AItj,AId1,AIdn"
+sor6,影子之球 +6,影子之球 +6,Miscellaneous,,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIt6,AId1,AIdn"
+sor7,影子之球 +7,影子之球 +7,Miscellaneous,,550,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AItk,AId2,AIdn"
+sor8,影子之球 +8,影子之球 +8,Miscellaneous,,700,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AItl,AId2,AIdn"
+sor9,影子之球 +9,影子之球 +9,Miscellaneous,,900,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIt9,AId2,Arel,AIdn"
+sora,影子之球 +10,影子之球 +10,Miscellaneous,,1250,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AItn,AId3,Arel,AIdn"
+sorf,影子之球碎片,影子之球碎片,Campaign,,200,,Objects\InventoryItems\CrystalShard\CrystalShard.mdl,
+soul,灵魂,灵魂,Miscellaneous,,1000,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+spre,保存权杖,保存权杖,Miscellaneous,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,ANpr
+sprn,蜘蛛戒指,蜘蛛戒指,Miscellaneous,,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIa1
+spro,守护卷轴,守护卷轴,Purchasable,1,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIda
+spsh,魔法护盾护身符,魔法护盾护身符,Permanent,6,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,ANss
+srbd,灼热之刀,灼热之刀,Miscellaneous,,1650,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIfw,AIcs"
+sreg,恢复卷轴,恢复卷轴,Purchasable,,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIsl
+sres,恢复卷轴,恢复卷轴,Charged,5,750,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIra
+sror,野兽卷轴,野兽卷轴,Charged,3,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIrr
+srrc,复活卷轴,复活卷轴,Charged,6,750,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIrs
+srtl,瑟拉思尔,瑟拉思尔,Miscellaneous,,5500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIsx,AItf"
+ssan,避难权杖,避难权杖,Purchasable,,250,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,ANsa
+ssil,沉默权杖,沉默权杖,Permanent,6,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIse
+stel,传送权杖,传送权杖,Permanent,2,100,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AImt
+stpg,时钟企鹅,时钟企鹅,Miscellaneous,,450,,Units\Critters\Penguin\Penguin.mdl,AIpz
+stre,鼓舞权杖,鼓舞权杖,Miscellaneous,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AInd
+stwa,战斧,战斧,Miscellaneous,,600,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AItj
+stwp,回城卷轴,回城卷轴,Purchasable,2,350,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AItp
+tbak,微型国王祭坛,微型国王祭坛,Miscellaneous,,180,50,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIbh
+tbar,微型兵营,微型兵营,Miscellaneous,,160,50,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIbs
+tbsm,微型铁匠铺,微型铁匠铺,Miscellaneous,,200,50,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIbb
+tcas,小城堡,小城堡,Purchasable,,800,300,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIbl
+tdex,敏捷之书,敏捷之书,PowerUp,1,150,,Objects\InventoryItems\tomeGreen\tomeGreen.mdl,AIam
+tdx2,敏捷之书 +2,敏捷之书 +2,PowerUp,2,300,,Objects\InventoryItems\tomeGreen\tomeGreen.mdl,AIgm
+tels,地精夜视镜,地精夜视镜,Miscellaneous,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIuv
+texp,经验之书,经验之书,PowerUp,2,500,,Objects\InventoryItems\tomeBrown\tomeBrown.mdl,AIem
+tfar,微型农场,微型农场,Miscellaneous,,75,20,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIbf
+tgrh,小型的大厅,小型的大厅,Purchasable,3,600,185,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIbg
+tgxp,超级经验之书,超级经验之书,Miscellaneous,,1000,,Objects\InventoryItems\tomeBrown\tomeBrown.mdl,AIe2
+thdm,雷霆蜥蜴钻石,雷霆蜥蜴钻石,Miscellaneous,,1190,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIcl
+thle,雷霆蜥蜴之蛋,雷霆蜥蜴之蛋,Campaign,,200,,Objects\InventoryItems\ThunderLizardEgg\ThunderLizardEgg.mdl,
+tin2,智力之书 +2,智力之书 +2,PowerUp,2,300,,Objects\InventoryItems\tomeBlue\tomeBlue.mdl,AItm
+tint,智力之书,智力之书,PowerUp,1,150,,Objects\InventoryItems\tomeBlue\tomeBlue.mdl,AIim
+tkno,能量之书,能量之书,Artifact,8,1250,,Objects\InventoryItems\tomeBrown\tomeBrown.mdl,AIlm
+tlum,微型伐木场,微型伐木场,Miscellaneous,,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIbr
+tmmt,力量图腾,力量图腾,Miscellaneous,,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIs1
+tmsc,牺牲之书,牺牲之书,Miscellaneous,,1250,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,"AIdp,AImz"
+totw,野性护符,野性护符,Charged,4,450,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIff
+tpow,知识之书,知识之书,PowerUp,2,300,,Objects\InventoryItems\tome\tome.mdl,AIxm
+tret,再训练之书,再训练之书,Purchasable,3,300,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,Aret
+tsct,象牙塔,象牙塔,Purchasable,1,30,20,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIbt
+tst2,力量之书 +2,力量之书 +2,PowerUp,2,300,,Objects\InventoryItems\tomeRed\tomeRed.mdl,AInm
+tstr,力量之书,力量之书,PowerUp,1,150,,Objects\InventoryItems\tomeRed\tomeRed.mdl,AIsm
+uflg,不死族旗帜,不死族旗帜,Miscellaneous,,1000,,Objects\InventoryItems\UndeadCaptureFlag\UndeadCaptureFlag.mdl,AIfe
+vamp,吸血药水,吸血药水,Purchasable,,75,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIpv
+vddl,巫毒玩偶,巫毒玩偶,Miscellaneous,,50,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIi1
+ward,战歌之鼓,战歌之鼓,Permanent,5,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIcd
+wcyc,飓风权杖,飓风权杖,Charged,4,450,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIcy
+whwd,治疗守卫,治疗守卫,Charged,5,600,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIhw
+wild,野性护身符,野性护身符,Charged,6,750,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIuw
+will,幻象权杖,幻象权杖,Charged,2,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIil
+wlsd,闪电护盾权杖,闪电护盾权杖,Charged,2,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIls
+wneg,否决权杖,否决权杖,Purchasable,2,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIdi
+wneu,中和权杖,中和权杖,Purchasable,2,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIdc
+wolg,怀特的另一条腿,怀特的另一条腿,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+woms,魔法盗取权杖,魔法盗取权杖,Charged,3,400,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,Aste
+wshs,影子权杖,影子权杖,Charged,,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,Ashs
+wswd,岗哨守卫,岗哨守卫,Charged,2,150,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,AIsw
+wtlg,怀特之腿,怀特之腿,Campaign,,200,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+I000,物品模板1,物品模板1,Charged,1,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,A001
+I001,物品模板2,物品模板2,Permanent,1,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,
+I002,重铸石,重铸石,Charged,1,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,A006
+I003,吞噬丹,吞噬丹,Charged,1,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,A007
+I004,物品模版3,物品模版3,Charged,1,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,A001
+I005,空物品,空物品,Permanent,5,500,,,
+I006,D级装备,D级装备,Permanent,5,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,A001
+I007,B级装备,B级装备,Permanent,5,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,A001
+I008,A级装备,A级装备,Permanent,5,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,A001
+I009,S级装备,S级装备,Permanent,5,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,A001
+I010,SS级装备,SS级装备,Permanent,5,500,,Objects\InventoryItems\TreasureChest\treasurechest.mdl,A001
