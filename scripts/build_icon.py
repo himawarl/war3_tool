@@ -31,26 +31,40 @@ def draw_pixel(x: float, y: float, size: int) -> Color:
     if not in_rounded_rect(px, py, 256, 56):
         return (0, 0, 0, 0)
 
-    color: Color = (15, 23, 42, 255)
+    color: Color = (255, 247, 237, 255)
 
-    if in_ellipse(px, py, 128, 130, 78, 91):
-        color = (210, 72, 25, 255)
-    if in_ellipse(px, py, 128, 152, 58, 50):
-        color = (255, 247, 237, 255)
-    if in_ellipse(px, py, 55, 76, 36, 38) or in_ellipse(px, py, 201, 76, 36, 38):
+    if in_ellipse(px, py, 54, 77, 36, 38) or in_ellipse(px, py, 202, 77, 36, 38):
         color = (124, 45, 18, 255)
-    if in_ellipse(px, py, 56, 79, 20, 22) or in_ellipse(px, py, 200, 79, 20, 22):
+    if in_ellipse(px, py, 57, 81, 22, 24) or in_ellipse(px, py, 199, 81, 22, 24):
         color = (254, 215, 170, 255)
-    if in_ellipse(px, py, 96, 124, 28, 22) or in_ellipse(px, py, 160, 124, 28, 22):
+
+    if in_ellipse(px, py, 128, 121, 85, 94):
+        color = (226, 82, 16, 255)
+    if in_ellipse(px, py, 128, 152, 61, 55):
+        color = (255, 247, 237, 255)
+    if in_ellipse(px, py, 80, 112, 34, 24) or in_ellipse(px, py, 176, 112, 34, 24):
+        color = (255, 247, 237, 255)
+
+    if in_ellipse(px, py, 92, 132, 29, 29) or in_ellipse(px, py, 164, 132, 29, 29):
         color = (17, 24, 39, 255)
-    if in_ellipse(px, py, 96, 124, 9, 9) or in_ellipse(px, py, 160, 124, 9, 9):
+    if in_ellipse(px, py, 92, 132, 22, 22) or in_ellipse(px, py, 164, 132, 22, 22):
         color = (248, 250, 252, 255)
-    if in_ellipse(px, py, 99, 127, 4, 4) or in_ellipse(px, py, 157, 127, 4, 4):
+    if in_ellipse(px, py, 92, 132, 14, 14) or in_ellipse(px, py, 164, 132, 14, 14):
+        color = (245, 158, 11, 255)
+    if in_ellipse(px, py, 98, 129, 7, 8) or in_ellipse(px, py, 158, 129, 7, 8):
         color = (17, 24, 39, 255)
-    if in_ellipse(px, py, 128, 153, 11, 7):
+    if in_ellipse(px, py, 89, 120, 5, 5) or in_ellipse(px, py, 153, 120, 5, 5):
+        color = (255, 255, 255, 255)
+
+    if in_ellipse(px, py, 128, 158, 11, 7):
         color = (17, 24, 39, 255)
-    if 206 <= py <= 216 and in_ellipse(px, py, 128, 205, 70, 18):
-        color = (96, 165, 250, 255)
+
+    if 205 <= py <= 239 and 88 <= px <= 168:
+        color = (41, 37, 36, 255)
+    if 204 <= py <= 239 and 113 <= px <= 143:
+        color = (248, 250, 252, 255)
+    if 210 <= py <= 239 and 119 <= px <= 137:
+        color = (220, 38, 38, 255)
 
     return color
 
