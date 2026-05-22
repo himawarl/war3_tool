@@ -16,12 +16,13 @@ from PySide6.QtWidgets import (
 
 from war3_tool.core.theme import ThemeManager, ThemeMode
 from war3_tool.core.tool import ToolSpec
+from war3_tool.ui.dialogs import show_error
 
 
 class MainWindow(QMainWindow):
     def __init__(self, tools: list[ToolSpec], theme_manager: ThemeManager) -> None:
         super().__init__()
-        self.setWindowTitle("War3 Tool")
+        self.setWindowTitle("魔兽工具箱")
         self._tools = tools
         self._theme_manager = theme_manager
         self._nav = QListWidget()
@@ -43,10 +44,10 @@ class MainWindow(QMainWindow):
         sidebar_layout.setContentsMargins(16, 18, 12, 18)
         sidebar_layout.setSpacing(14)
 
-        title = QLabel("War3 Tool")
+        title = QLabel("魔兽工具箱")
         title.setObjectName("appTitle")
-        subtitle = QLabel("Desktop toolkit")
-        subtitle.setObjectName("appSubtitle")
+        # subtitle = QLabel("Desktop toolkit")
+        # subtitle.setObjectName("appSubtitle")
 
         self._theme_toggle.setObjectName("themeToggle")
         self._theme_toggle.setChecked(self._theme_manager.mode == ThemeMode.DARK)
@@ -56,7 +57,7 @@ class MainWindow(QMainWindow):
         self._nav.currentRowChanged.connect(self._stack.setCurrentIndex)
 
         sidebar_layout.addWidget(title)
-        sidebar_layout.addWidget(subtitle)
+        # sidebar_layout.addWidget(subtitle)
         sidebar_layout.addWidget(self._nav, 1)
 
         content = QFrame()
@@ -87,7 +88,16 @@ class MainWindow(QMainWindow):
             item.setToolTip(tool.manifest.description)
             item.setData(Qt.ItemDataRole.UserRole, tool.manifest.id)
             self._nav.addItem(item)
-            self._stack.addWidget(tool.create_panel())
+            try:
+                self._stack.addWidget(tool.create_panel())
+            except Exception as exc:
+                show_error(
+                    self,
+                    "工具加载失败",
+                    f"{tool.manifest.title} 加载失败，详情已写入日志。",
+                    exc,
+                )
+                self._stack.addWidget(_tool_error_state(tool.manifest.title))
 
         self._nav.setCurrentRow(0)
 
@@ -96,6 +106,17 @@ def _empty_state() -> QWidget:
     widget = QWidget()
     layout = QVBoxLayout(widget)
     label = QLabel("No tools found.")
+    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    layout.addWidget(label)
+    return widget
+
+
+def _tool_error_state(title: str) -> QWidget:
+    widget = QWidget()
+    widget.setObjectName("toolPanel")
+    layout = QVBoxLayout(widget)
+    label = QLabel(f"{title} 加载失败")
+    label.setObjectName("panelTitle")
     label.setAlignment(Qt.AlignmentFlag.AlignCenter)
     layout.addWidget(label)
     return widget

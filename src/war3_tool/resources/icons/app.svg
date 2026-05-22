@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="War3 Tool red panda icon">
+  <defs>
+    <linearGradient id="bg" x1="34" y1="26" x2="222" y2="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1f2937"/>
+      <stop offset="1" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="fur" x1="62" y1="42" x2="194" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f97316"/>
+      <stop offset="1" stop-color="#b93817"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <path d="M63 69c-15-13-29-18-42-14 1 24 12 43 33 57l25-22z" fill="#7c2d12"/>
+  <path d="M193 69c15-13 29-18 42-14-1 24-12 43-33 57l-25-22z" fill="#7c2d12"/>
+  <path d="M54 101c0-45 35-72 74-72s74 27 74 72c0 56-30 100-74 100s-74-44-74-100z" fill="url(#fur)"/>
+  <path d="M83 72c-14 11-22 29-22 50 11-9 23-15 38-18 9-22 9-39-16-32z" fill="#ffb26b" opacity=".75"/>
+  <path d="M173 72c14 11 22 29 22 50-11-9-23-15-38-18-9-22-9-39 16-32z" fill="#ffb26b" opacity=".75"/>
+  <path d="M72 141c13-22 31-32 56-32s43 10 56 32c-6 37-26 60-56 60s-50-23-56-60z" fill="#fff7ed"/>
+  <path d="M70 122c17-15 34-19 52-11-5 22-18 33-39 32-9-2-14-9-13-21z" fill="#111827"/>
+  <path d="M186 122c-17-15-34-19-52-11 5 22 18 33 39 32 9-2 14-9 13-21z" fill="#111827"/>
+  <circle cx="95" cy="124" r="9" fill="#f8fafc"/>
+  <circle cx="161" cy="124" r="9" fill="#f8fafc"/>
+  <circle cx="98" cy="126" r="4" fill="#111827"/>
+  <circle cx="158" cy="126" r="4" fill="#111827"/>
+  <path d="M118 152c4-5 16-5 20 0-2 9-18 9-20 0z" fill="#111827"/>
+  <path d="M128 160v13" stroke="#7c2d12" stroke-width="6" stroke-linecap="round"/>
+  <path d="M107 177c10 12 32 12 42 0" fill="none" stroke="#7c2d12" stroke-width="6" stroke-linecap="round"/>
+  <path d="M53 99c-11-11-19-22-23-35 13 0 24 6 35 18z" fill="#fed7aa"/>
+  <path d="M203 99c11-11 19-22 23-35-13 0-24 6-35 18z" fill="#fed7aa"/>
+  <path d="M66 205c36 23 88 23 124 0" fill="none" stroke="#60a5fa" stroke-width="10" stroke-linecap="round" opacity=".9"/>
+</svg>

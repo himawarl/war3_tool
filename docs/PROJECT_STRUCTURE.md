@@ -18,17 +18,31 @@ war3_tool/
   README.md
   docs/
     PROJECT_STRUCTURE.md
+  packaging/
+    pyinstaller/
+      war3_tool.spec
+  scripts/
+    build_icon.py
+    new_tool.py
   src/
     war3_tool/
       app.py
       __main__.py
       core/
         config.py
+        logging.py
         paths.py
         registry.py
         theme.py
         tool.py
+      resources/
+        icons/
+          app.svg
+          app.ico
+        styles/
+          app.qss
       ui/
+        dialogs.py
         main_window.py
       tools/
         example/
@@ -64,6 +78,7 @@ src/war3_tool/tools/map_info/
 ## 后续扩展方向
 
 - 工具数据统一放到用户目录 `~/.war3_tool`。
+- 日志统一写入 `~/.war3_tool/logs/war3_tool.log`，便于排查桌面端问题。
 - 复杂工具使用 `service.py` 加 `tests/tools/<tool_id>/`。
 - 工具界面优先使用全局 QSS 和主题 token，不在单个工具里硬编码大面积颜色。
 - 应用默认深色主题，用户在右上角切换 Light/Dark 后会保存到本机设置。
