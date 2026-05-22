@@ -10,10 +10,10 @@ def _dummy_panel() -> QWidget:
     return QWidget()
 
 
-def test_discover_tools_finds_example_tool() -> None:
+def test_discover_tools_skips_hidden_example_tool() -> None:
     tools = discover_tools()
 
-    assert any(tool.manifest.id == "example" for tool in tools)
+    assert all(tool.manifest.id != "example" for tool in tools)
 
 
 def test_sort_tools_uses_order_then_title() -> None:

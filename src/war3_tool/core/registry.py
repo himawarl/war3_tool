@@ -20,7 +20,7 @@ def discover_tools(package_name: str = "war3_tool.tools") -> list[ToolSpec]:
 
         manifest = getattr(manifest_module, "manifest", None)
         create_panel = getattr(panel_module, "create_panel", None)
-        if not isinstance(manifest, ToolManifest) or create_panel is None:
+        if not isinstance(manifest, ToolManifest) or create_panel is None or manifest.hidden:
             continue
 
         specs.append(ToolSpec(manifest=manifest, create_panel=create_panel))

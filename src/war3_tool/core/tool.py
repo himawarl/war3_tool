@@ -13,6 +13,7 @@ class ToolManifest:
     description: str
     category: str = "General"
     order: int = 100
+    hidden: bool = False
 
 
 @dataclass(frozen=True, slots=True)

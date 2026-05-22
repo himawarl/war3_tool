@@ -62,6 +62,8 @@ war3_tool/
 - `manifest.py`：声明工具 id、标题、描述、分类和排序。
 - `panel.py`：提供 `create_panel() -> QWidget`，返回这个工具的 UI。
 
+`tools/example` 只作为复制参考，`manifest.hidden=True`，不会出现在主界面。
+
 推荐结构：
 
 ```text

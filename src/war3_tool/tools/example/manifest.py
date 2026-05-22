@@ -6,4 +6,5 @@ manifest = ToolManifest(
     description="用于展示工具模块的最小结构。",
     category="Demo",
     order=0,
+    hidden=True,
 )
