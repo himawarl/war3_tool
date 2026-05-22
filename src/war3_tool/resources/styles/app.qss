@@ -1,0 +1,183 @@
+QWidget {
+    font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+    font-size: 14px;
+    color: $text;
+    background: $window_bg;
+}
+
+QFrame#sidebar {
+    min-width: 220px;
+    max-width: 220px;
+    background: $sidebar_bg;
+}
+
+QFrame#content {
+    background: $content_bg;
+}
+
+QLabel#appTitle {
+    color: $sidebar_title;
+    font-size: 22px;
+    font-weight: 700;
+}
+
+QLabel#appSubtitle {
+    color: $sidebar_muted;
+    font-size: 12px;
+}
+
+QCheckBox#themeToggle {
+    min-height: 36px;
+    spacing: 10px;
+    color: $muted_text;
+    background: transparent;
+}
+
+QCheckBox#themeToggle::indicator {
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    border: 1px solid $border;
+    background: $nav_hover;
+}
+
+QCheckBox#themeToggle::indicator:checked {
+    background: $primary;
+    border-color: $primary;
+}
+
+QCheckBox#themeToggle:focus {
+    outline: none;
+    color: $text;
+}
+
+QListWidget#toolNav {
+    border: none;
+    outline: none;
+    color: $sidebar_text;
+    background: transparent;
+}
+
+QListWidget#toolNav::item {
+    min-height: 36px;
+    padding: 8px 10px;
+    border-radius: 6px;
+}
+
+QListWidget#toolNav::item:hover {
+    background: $nav_hover;
+}
+
+QListWidget#toolNav::item:selected {
+    color: $nav_selected_text;
+    background: $nav_selected;
+}
+
+QLabel#panelTitle {
+    font-size: 24px;
+    font-weight: 700;
+    color: $text;
+}
+
+QLabel#panelDescription {
+    color: $muted_text;
+}
+
+QPushButton {
+    min-height: 34px;
+    padding: 6px 14px;
+    border: 1px solid $primary;
+    border-radius: 6px;
+    color: $primary_text;
+    background: $primary;
+}
+
+QPushButton:hover {
+    background: $primary_hover;
+}
+
+QPushButton:focus,
+QTextEdit:focus,
+QListWidget#toolNav:focus {
+    border: 1px solid $focus;
+}
+
+QTextEdit {
+    border: 1px solid $border;
+    border-radius: 6px;
+    color: $text;
+    background: $input_bg;
+    selection-color: $primary_text;
+    selection-background-color: $primary;
+}
+
+QLineEdit,
+QPlainTextEdit,
+QComboBox,
+QSpinBox,
+QDoubleSpinBox {
+    min-height: 30px;
+    padding: 4px 8px;
+    border: 1px solid $border;
+    border-radius: 6px;
+    color: $text;
+    background: $input_bg;
+    selection-color: $primary_text;
+    selection-background-color: $primary;
+}
+
+QLineEdit:focus,
+QPlainTextEdit:focus,
+QComboBox:focus,
+QSpinBox:focus,
+QDoubleSpinBox:focus {
+    border: 1px solid $focus;
+}
+
+QTableWidget,
+QTreeWidget,
+QListView {
+    border: 1px solid $border;
+    border-radius: 6px;
+    color: $text;
+    background: $input_bg;
+    alternate-background-color: $panel_bg;
+    selection-color: $primary_text;
+    selection-background-color: $primary;
+}
+
+QHeaderView::section {
+    min-height: 28px;
+    padding: 6px 8px;
+    border: none;
+    border-bottom: 1px solid $border;
+    color: $muted_text;
+    background: $panel_bg;
+}
+
+QScrollBar:vertical {
+    width: 10px;
+    margin: 0;
+    background: transparent;
+}
+
+QScrollBar::handle:vertical {
+    min-height: 28px;
+    border-radius: 5px;
+    background: $border;
+}
+
+QScrollBar::add-line:vertical,
+QScrollBar::sub-line:vertical {
+    height: 0;
+}
+
+QStackedWidget {
+    background: $panel_bg;
+    border: 1px solid $border;
+    border-radius: 8px;
+}
+
+QWidget#toolPanel {
+    background: $panel_bg;
+}
