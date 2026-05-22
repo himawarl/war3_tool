@@ -3,8 +3,17 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QThread, Signal, Slot
-from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDragMoveEvent, QDropEvent
+from PySide6.QtCore import QEvent, QObject, Qt, QThread, Signal, Slot
+from PySide6.QtGui import (
+    QCloseEvent,
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QFont,
+    QPainter,
+    QPaintEvent,
+    QPalette,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -29,6 +38,29 @@ from war3_tool.tools.w3x_analyzer.service import (
     normalize_map_paths,
     run_batch,
 )
+
+
+class _DropHintListWidget(QListWidget):
+    def __init__(self, empty_hint: str) -> None:
+        super().__init__()
+        self._empty_hint = empty_hint
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt override name.
+        super().paintEvent(event)
+        if self.count() > 0:
+            return
+
+        painter = QPainter(self.viewport())
+        painter.setPen(self.palette().color(QPalette.ColorRole.PlaceholderText))
+        font = QFont(self.font())
+        font.setPointSize(max(font.pointSize() + 4, 18))
+        font.setBold(True)
+        painter.setFont(font)
+        painter.drawText(
+            self.viewport().rect(),
+            Qt.AlignmentFlag.AlignCenter,
+            self._empty_hint,
+        )
 
 
 class _AnalysisWorker(QObject):
@@ -71,7 +103,7 @@ class W3XAnalyzerPanel(QWidget):
         self._thread: QThread | None = None
         self._worker: _AnalysisWorker | None = None
 
-        self._file_list = QListWidget()
+        self._file_list = _DropHintListWidget("拖入w3x格式文件")
         self._output_root = QLineEdit(str(DEFAULT_OUTPUT_ROOT))
         self._export_all = QCheckBox("全部")
         self._export_json = QCheckBox("json")
