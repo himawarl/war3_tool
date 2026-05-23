@@ -22,6 +22,8 @@ DEFAULT_SETTINGS = {
     "stop_hotkey": "esc",
     "default_timeout_ms": DEFAULT_TIMEOUT_MS,
     "default_retry_ms": DEFAULT_RETRY_MS,
+    "allow_coordinate_fallback": True,
+    "workflow_edited": False,
 }
 
 CLICK_ANCHOR = "click_anchor"
@@ -59,6 +61,7 @@ NODE_SUBFLOW = "subflow"
 NODE_SET_VARIABLE = "set_variable"
 NODE_LOOP = "loop"
 NODE_MERGE = "merge"
+NODE_SWITCH = "switch"
 
 PARAM_BOOL = "bool"
 PARAM_STRING = "string"
@@ -116,6 +119,15 @@ class MatchResult:
         return self.click_point
 
 
+@dataclass(frozen=True, slots=True)
+class WindowInfo:
+    title: str
+    class_name: str
+    process_name: str
+    process_id: int
+    rect: tuple[int, int, int, int]
+
+
 @dataclass(slots=True)
 class VisualAnchor:
     id: str
@@ -125,11 +137,20 @@ class VisualAnchor:
     click_offset_ratio: tuple[float, float]
     match_method: str = MATCH_TEMPLATE_ORB
     threshold: float = DEFAULT_THRESHOLD
+    parent_anchor_id: str | None = None
+    window_title: str = ""
+    window_class: str = ""
+    window_process: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["crop_size"] = list(self.crop_size)
         data["click_offset_ratio"] = list(self.click_offset_ratio)
+        if self.parent_anchor_id is None:
+            data.pop("parent_anchor_id", None)
+        for key in ("window_title", "window_class", "window_process"):
+            if not data.get(key):
+                data.pop(key, None)
         return data
 
     @classmethod
@@ -142,6 +163,10 @@ class VisualAnchor:
             click_offset_ratio=_float_pair(data.get("click_offset_ratio"), (0.5, 0.5)),
             match_method=str(data.get("match_method") or MATCH_TEMPLATE_ORB),
             threshold=float(data.get("threshold", DEFAULT_THRESHOLD)),
+            parent_anchor_id=data.get("parent_anchor_id"),
+            window_title=str(data.get("window_title") or ""),
+            window_class=str(data.get("window_class") or ""),
+            window_process=str(data.get("window_process") or ""),
         )
 
 
@@ -158,6 +183,11 @@ class RecordedAction:
     key: str | None = None
     keys: list[str] = field(default_factory=list)
     amount: int | None = None
+    fallback_screen_point: tuple[int, int] | None = None
+    fallback_window_ratio: tuple[float, float] | None = None
+    fallback_window_title: str = ""
+    fallback_window_class: str = ""
+    fallback_window_process: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data = {}
@@ -165,6 +195,11 @@ class RecordedAction:
             if value is None or value == []:
                 continue
             if key == "delay_ms" and value == 0:
+                continue
+            if key in {"fallback_screen_point", "fallback_window_ratio"} and value is not None:
+                data[key] = list(value)
+                continue
+            if key.startswith("fallback_window_") and value == "":
                 continue
             data[key] = value
         return data
@@ -183,6 +218,11 @@ class RecordedAction:
             key=data.get("key"),
             keys=list(data.get("keys", [])),
             amount=data.get("amount"),
+            fallback_screen_point=_optional_int_pair(data.get("fallback_screen_point")),
+            fallback_window_ratio=_optional_float_pair(data.get("fallback_window_ratio")),
+            fallback_window_title=str(data.get("fallback_window_title") or ""),
+            fallback_window_class=str(data.get("fallback_window_class") or ""),
+            fallback_window_process=str(data.get("fallback_window_process") or ""),
         )
 
 
@@ -222,9 +262,17 @@ class WorkflowSubflow:
     id: str
     name: str
     workflow: dict[str, Any]
+    inputs: list[str] = field(default_factory=list)
+    outputs: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"id": self.id, "name": self.name, "workflow": self.workflow}
+        return {
+            "id": self.id,
+            "name": self.name,
+            "workflow": self.workflow,
+            "inputs": self.inputs,
+            "outputs": self.outputs,
+        }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> WorkflowSubflow:
@@ -232,6 +280,8 @@ class WorkflowSubflow:
             id=str(data["id"]),
             name=str(data.get("name") or data["id"]),
             workflow=_normalize_workflow(data.get("workflow")),
+            inputs=[str(item) for item in data.get("inputs", [])],
+            outputs=[str(item) for item in data.get("outputs", [])],
         )
 
 
@@ -293,8 +343,7 @@ class VisualScript:
             actions=[RecordedAction.from_dict(item) for item in data.get("actions", [])],
             parameters=[RuntimeParameter.from_dict(item) for item in data.get("parameters", [])],
             parameter_presets=[
-                RuntimeParameterPreset.from_dict(item)
-                for item in data.get("parameter_presets", [])
+                RuntimeParameterPreset.from_dict(item) for item in data.get("parameter_presets", [])
             ],
             variables=dict(data.get("variables", {})),
             subflows=[WorkflowSubflow.from_dict(item) for item in data.get("subflows", [])],
@@ -430,6 +479,13 @@ def validate_visual_script(script: VisualScript) -> list[str]:
     anchor_ids = [anchor.id for anchor in script.anchors]
     if len(set(anchor_ids)) != len(anchor_ids):
         issues.append("Anchors contain duplicate ids.")
+    anchor_id_set = set(anchor_ids)
+    for anchor in script.anchors:
+        if anchor.parent_anchor_id and anchor.parent_anchor_id not in anchor_id_set:
+            issues.append(
+                f"Anchor '{anchor.name}' references missing parent anchor "
+                f"'{anchor.parent_anchor_id}'."
+            )
 
     subflow_ids = [subflow.id for subflow in script.subflows]
     if len(set(subflow_ids)) != len(subflow_ids):
@@ -516,6 +572,8 @@ def create_anchor_from_screenshot(
     name: str | None = None,
     threshold: float = DEFAULT_THRESHOLD,
     match_method: str = MATCH_TEMPLATE_ORB,
+    parent_anchor_id: str | None = None,
+    window_info: WindowInfo | None = None,
 ) -> VisualAnchor:
     cv2 = _require_cv2()
     width, height = _normalize_size(crop_size)
@@ -536,6 +594,10 @@ def create_anchor_from_screenshot(
         click_offset_ratio=offset_ratio,
         match_method=match_method,
         threshold=threshold,
+        parent_anchor_id=parent_anchor_id,
+        window_title=window_info.title if window_info is not None else "",
+        window_class=window_info.class_name if window_info is not None else "",
+        window_process=window_info.process_name if window_info is not None else "",
     )
 
 
@@ -596,6 +658,208 @@ def capture_screen(region: dict[str, int] | None = None) -> ScreenFrame:
         return ScreenFrame(image=image, origin=(int(monitor["left"]), int(monitor["top"])))
 
 
+def capture_window(window: WindowInfo) -> ScreenFrame:
+    left, top, right, bottom = window.rect
+    width = max(1, right - left)
+    height = max(1, bottom - top)
+    return capture_screen({"left": left, "top": top, "width": width, "height": height})
+
+
+def capture_for_anchor(
+    anchor: VisualAnchor,
+    screen_provider: Callable[[], ScreenFrame] = capture_screen,
+) -> ScreenFrame:
+    if anchor.window_title or anchor.window_class or anchor.window_process:
+        window = find_window_for_anchor(anchor)
+        if window is not None:
+            try:
+                return capture_window(window)
+            except Exception:
+                pass
+    return screen_provider()
+
+
+def foreground_window_info() -> WindowInfo | None:
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    return _window_info_from_handle(int(hwnd))
+
+
+def find_window_for_anchor(anchor: VisualAnchor) -> WindowInfo | None:
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    enum_windows_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    best_window: WindowInfo | None = None
+    best_score = 0
+
+    def callback(hwnd: int, _lparam: int) -> bool:
+        nonlocal best_window, best_score
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        window = _window_info_from_handle(int(hwnd))
+        if window is None:
+            return True
+        score = _window_match_score(anchor, window)
+        if score > best_score:
+            best_score = score
+            best_window = window
+        return True
+
+    user32.EnumWindows(enum_windows_proc(callback), 0)
+    return best_window if best_score >= 3 else None
+
+
+def _window_match_score(anchor: VisualAnchor, window: WindowInfo) -> int:
+    return _window_match_score_values(
+        title=anchor.window_title,
+        class_name=anchor.window_class,
+        process_name=anchor.window_process,
+        window=window,
+    )
+
+
+def _window_match_score_values(
+    *,
+    title: str,
+    class_name: str,
+    process_name: str,
+    window: WindowInfo,
+) -> int:
+    score = 0
+    if process_name and process_name.lower() == window.process_name.lower():
+        score += 4
+    if class_name and class_name == window.class_name:
+        score += 3
+    if title:
+        anchor_title = title.lower()
+        window_title = window.title.lower()
+        if anchor_title == window_title:
+            score += 4
+        elif anchor_title in window_title or window_title in anchor_title:
+            score += 2
+    return score
+
+
+def find_window_for_action(action: RecordedAction) -> WindowInfo | None:
+    if sys.platform != "win32":
+        return None
+    if not (
+        action.fallback_window_title
+        or action.fallback_window_class
+        or action.fallback_window_process
+    ):
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    enum_windows_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    best_window: WindowInfo | None = None
+    best_score = 0
+
+    def callback(hwnd: int, _lparam: int) -> bool:
+        nonlocal best_window, best_score
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        window = _window_info_from_handle(int(hwnd))
+        if window is None:
+            return True
+        score = _window_match_score_values(
+            title=action.fallback_window_title,
+            class_name=action.fallback_window_class,
+            process_name=action.fallback_window_process,
+            window=window,
+        )
+        if score > best_score:
+            best_score = score
+            best_window = window
+        return True
+
+    user32.EnumWindows(enum_windows_proc(callback), 0)
+    return best_window if best_score >= 3 else None
+
+
+def _point_in_window(point: tuple[int, int], window: WindowInfo) -> bool:
+    x, y = point
+    left, top, right, bottom = window.rect
+    return left <= x <= right and top <= y <= bottom
+
+
+def _window_click_ratio(point: tuple[int, int], window: WindowInfo) -> tuple[float, float]:
+    x, y = point
+    left, top, right, bottom = window.rect
+    width = max(1, right - left)
+    height = max(1, bottom - top)
+    return (_clamp((x - left) / width, 0.0, 1.0), _clamp((y - top) / height, 0.0, 1.0))
+
+
+def _anchor_window_matches(anchor: VisualAnchor, window: WindowInfo | None) -> bool:
+    if not (anchor.window_title or anchor.window_class or anchor.window_process):
+        return True
+    if window is None:
+        return False
+    return _window_match_score(anchor, window) >= 3
+
+
+def _window_info_from_handle(hwnd: int) -> WindowInfo | None:
+    if sys.platform != "win32" or not hwnd:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    title_length = user32.GetWindowTextLengthW(hwnd)
+    title_buffer = ctypes.create_unicode_buffer(title_length + 1)
+    user32.GetWindowTextW(hwnd, title_buffer, title_length + 1)
+    class_buffer = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, class_buffer, 256)
+    rect = wintypes.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return None
+    if rect.right <= rect.left or rect.bottom <= rect.top:
+        return None
+    process_id = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
+    return WindowInfo(
+        title=title_buffer.value,
+        class_name=class_buffer.value,
+        process_name=_process_name_from_id(int(process_id.value)),
+        process_id=int(process_id.value),
+        rect=(int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)),
+    )
+
+
+def _process_name_from_id(process_id: int) -> str:
+    if sys.platform != "win32" or process_id <= 0:
+        return ""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    process_query_limited_information = 0x1000
+    handle = kernel32.OpenProcess(process_query_limited_information, False, process_id)
+    if not handle:
+        return ""
+    try:
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(buffer))
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return Path(buffer.value).name
+        return ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def resolve_anchor_image_path(anchor: VisualAnchor, project_dir: str | Path | None = None) -> Path:
     raw_path = Path(anchor.image_path)
     if raw_path.is_absolute():
@@ -633,6 +897,51 @@ def match_anchor(
     if method in {MATCH_ORB, MATCH_TEMPLATE_ORB}:
         return match_orb(screen_image, template, anchor.click_offset_ratio, anchor.threshold)
     return MatchResult(False, 0.0, method=method, message=f"Unknown match method: {method}")
+
+
+def match_anchor_with_parent(
+    screen_image: Any,
+    anchor: VisualAnchor,
+    anchors: dict[str, VisualAnchor],
+    *,
+    project_dir: str | Path | None = None,
+) -> MatchResult:
+    if not anchor.parent_anchor_id:
+        return match_anchor(screen_image, anchor, project_dir=project_dir)
+    parent = anchors.get(anchor.parent_anchor_id)
+    if parent is None:
+        return MatchResult(
+            False,
+            0.0,
+            method=anchor.match_method,
+            message=f"Parent anchor not found in script: {anchor.parent_anchor_id}",
+        )
+    parent_match = match_anchor(screen_image, parent, project_dir=project_dir)
+    if not parent_match.found or parent_match.bbox is None:
+        return MatchResult(
+            False,
+            parent_match.confidence,
+            method=parent_match.method,
+            message=f"Parent anchor not found: {parent.name}. {parent_match.message}",
+        )
+    left, top, width, height = parent_match.bbox
+    search_image = screen_image[top : top + height, left : left + width]
+    child_match = match_anchor(search_image, anchor, project_dir=project_dir)
+    if child_match.bbox is None:
+        return child_match
+    child_left, child_top, child_width, child_height = child_match.bbox
+    bbox = (left + child_left, top + child_top, child_width, child_height)
+    click_point = None
+    if child_match.click_point is not None:
+        click_point = (left + child_match.click_point[0], top + child_match.click_point[1])
+    return MatchResult(
+        found=child_match.found,
+        confidence=child_match.confidence,
+        bbox=bbox,
+        click_point=click_point,
+        method=f"parent_{child_match.method}",
+        message=child_match.message,
+    )
 
 
 def match_template(
@@ -709,9 +1018,9 @@ def match_orb(
     source_points = np.float32(
         [template_points[item.queryIdx].pt for item in good_matches]
     ).reshape(-1, 1, 2)
-    target_points = np.float32(
-        [screen_points[item.trainIdx].pt for item in good_matches]
-    ).reshape(-1, 1, 2)
+    target_points = np.float32([screen_points[item.trainIdx].pt for item in good_matches]).reshape(
+        -1, 1, 2
+    )
     homography, mask = cv2.findHomography(source_points, target_points, cv2.RANSAC, 5.0)
     if homography is None or mask is None:
         return MatchResult(False, 0.0, method=MATCH_ORB, message="ORB homography failed.")
@@ -808,7 +1117,13 @@ def _execute_script(
     on_event: Callable[[dict[str, Any]], None] | None = None,
     run_kind: str = "playback",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    workflow = script.workflow if script.workflow.get("nodes") else build_linear_workflow(script)
+    linear_workflow = build_linear_workflow(script)
+    workflow_edited = bool(script.settings.get("workflow_edited", False)) or (
+        bool(script.workflow.get("nodes")) and script.workflow != linear_workflow
+    )
+    workflow = (
+        script.workflow if workflow_edited and script.workflow.get("nodes") else linear_workflow
+    )
     artifacts = _ExecutionArtifacts(project_dir, run_kind)
 
     def log_sink(message: str) -> None:
@@ -822,6 +1137,8 @@ def _execute_script(
         "subflows": {subflow.id: subflow for subflow in script.subflows},
         "artifacts": artifacts,
         "on_event": on_event,
+        "coordinate_fallback_enabled": bool(script.settings.get("allow_coordinate_fallback", True))
+        and not workflow_edited,
     }
     anchors = {anchor.id: anchor for anchor in script.anchors}
     try:
@@ -1039,6 +1356,26 @@ def _execute_workflow(
                 EDGE_FALSE,
             )
             continue
+        if node_kind == NODE_SWITCH:
+            branch_kind = _evaluate_switch_node(node, context)
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status=branch_kind,
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                branch_kind,
+                "default",
+                EDGE_FALSE,
+            )
+            continue
         if node_kind == NODE_IMAGE_CONDITION:
             branch_kind = _evaluate_image_condition_node(
                 node,
@@ -1093,6 +1430,9 @@ def _execute_workflow(
             subflow = context["subflows"].get(subflow_id)
             if subflow is None:
                 raise PlaybackError(f"Unknown subflow: {subflow_id}")
+            input_mapping = _parse_name_mapping(str(node.get("input_mapping") or ""))
+            output_mapping = _parse_name_mapping(str(node.get("output_mapping") or ""))
+            _apply_subflow_inputs(context, input_mapping)
             _execute_workflow(
                 dict(subflow.workflow, id=subflow.id),
                 script=script,
@@ -1106,6 +1446,7 @@ def _execute_workflow(
                 context=context,
                 workflow_name=subflow.name,
             )
+            _apply_subflow_outputs(context, output_mapping)
             _emit_workflow_event(
                 context,
                 event_type="exit",
@@ -1180,7 +1521,8 @@ def _perform_recorded_action(
     context: dict[str, Any],
 ) -> None:
     step_number = action_index + 1
-    if action.delay_ms > 0 and not dry_run:
+    action_started_at = time.monotonic()
+    if action.delay_ms > 0 and not dry_run and action.type != CLICK_ANCHOR:
         _sleep_ms(action.delay_ms, stop_event)
     if action.type == WAIT:
         if not dry_run:
@@ -1209,7 +1551,12 @@ def _perform_recorded_action(
     anchor = anchors[action.anchor_id]
     if dry_run:
         frame = screen_provider()
-        match = match_anchor(frame.image, anchor, project_dir=project_dir)
+        match = match_anchor_with_parent(
+            frame.image,
+            anchor,
+            anchors,
+            project_dir=project_dir,
+        )
         _emit_anchor_event(
             context,
             anchor=anchor,
@@ -1237,6 +1584,7 @@ def _perform_recorded_action(
     try:
         match, frame = _wait_for_anchor(
             anchor,
+            anchors,
             action.timeout_ms,
             action.retry_ms,
             screen_provider,
@@ -1244,6 +1592,30 @@ def _perform_recorded_action(
             stop_event,
         )
     except PlaybackTimeoutError as exc:
+        if action.type == CLICK_ANCHOR and context.get("coordinate_fallback_enabled"):
+            fallback_point = _fallback_point_for_action(action)
+            if fallback_point is not None:
+                _emit_coordinate_fallback_event(
+                    context,
+                    anchor=anchor,
+                    action_index=action_index,
+                    action_type=action.type,
+                    click_point=fallback_point,
+                    message=str(exc),
+                )
+                _log(
+                    on_log,
+                    f"{step_number}: image timeout, coordinate fallback at {fallback_point}",
+                )
+                _click_input_controller(
+                    input_controller,
+                    fallback_point,
+                    action.button or "left",
+                    settle_ms=_click_settle_ms(action.delay_ms, action_started_at),
+                    stop_event=stop_event,
+                )
+                _log(on_log, f"{step_number}: fallback click sent")
+                return
         _emit_anchor_event(
             context,
             anchor=anchor,
@@ -1267,7 +1639,19 @@ def _perform_recorded_action(
     )
     _log(on_log, f"{step_number}: found anchor at {point}")
     if action.type == CLICK_ANCHOR:
-        input_controller.click(point, action.button or "left")
+        _log(
+            on_log,
+            f"{step_number}: click {action.button or 'left'} at {point}, "
+            f"settle {action.delay_ms} ms",
+        )
+        _click_input_controller(
+            input_controller,
+            point,
+            action.button or "left",
+            settle_ms=_click_settle_ms(action.delay_ms, action_started_at),
+            stop_event=stop_event,
+        )
+        _log(on_log, f"{step_number}: click sent")
 
 
 def _evaluate_condition_node(node: dict[str, Any], context: dict[str, Any]) -> bool:
@@ -1277,14 +1661,35 @@ def _evaluate_condition_node(node: dict[str, Any], context: dict[str, Any]) -> b
     expected_value = node.get("value")
     current_value = _condition_source_value(source_type, source_name, context)
     if operator == "equals":
-        return current_value == expected_value
+        return str(current_value) == str(expected_value)
     if operator == "not_equals":
-        return current_value != expected_value
+        return str(current_value) != str(expected_value)
     if operator == "contains":
-        return expected_value in current_value if current_value is not None else False
+        return str(expected_value) in str(current_value) if current_value is not None else False
+    if operator == "not_contains":
+        return str(expected_value) not in str(current_value) if current_value is not None else True
+    if operator == "greater_than":
+        return _compare_numbers(current_value, expected_value, ">")
+    if operator == "less_than":
+        return _compare_numbers(current_value, expected_value, "<")
+    if operator == "greater_or_equal":
+        return _compare_numbers(current_value, expected_value, ">=")
+    if operator == "less_or_equal":
+        return _compare_numbers(current_value, expected_value, "<=")
     if operator == "falsy":
         return not bool(current_value)
     return bool(current_value)
+
+
+def _evaluate_switch_node(node: dict[str, Any], context: dict[str, Any]) -> str:
+    source_type = str(node.get("source_type") or "parameter")
+    source_name = str(node.get("source_name") or "")
+    current_value = str(_condition_source_value(source_type, source_name, context))
+    for index in range(1, 4):
+        case_value = str(node.get(f"case_{index}_value") or "")
+        if case_value and current_value == case_value:
+            return f"case_{index}"
+    return "default"
 
 
 def _evaluate_image_condition_node(
@@ -1305,7 +1710,12 @@ def _evaluate_image_condition_node(
     retry_ms = int(node.get("retry_ms", DEFAULT_RETRY_MS))
     if dry_run:
         frame = screen_provider()
-        match = match_anchor(frame.image, anchor, project_dir=project_dir)
+        match = match_anchor_with_parent(
+            frame.image,
+            anchor,
+            anchors,
+            project_dir=project_dir,
+        )
         _emit_anchor_event(
             context,
             anchor=anchor,
@@ -1319,6 +1729,7 @@ def _evaluate_image_condition_node(
     try:
         match, frame = _wait_for_anchor(
             anchor,
+            anchors,
             timeout_ms,
             retry_ms,
             screen_provider,
@@ -1370,7 +1781,64 @@ def _condition_source_value(
 ) -> Any:
     if source_type == "variable":
         return context["variables"].get(source_name)
+    if source_type == "literal":
+        return source_name
     return context["parameters"].get(source_name)
+
+
+def _compare_numbers(left: Any, right: Any, operator: str) -> bool:
+    left_number = _float_or_none(left)
+    right_number = _float_or_none(right)
+    if left_number is None or right_number is None:
+        return False
+    if operator == ">":
+        return left_number > right_number
+    if operator == "<":
+        return left_number < right_number
+    if operator == ">=":
+        return left_number >= right_number
+    if operator == "<=":
+        return left_number <= right_number
+    return False
+
+
+def _float_or_none(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_name_mapping(raw_value: str) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for item in raw_value.replace("\n", ",").split(","):
+        if "=" not in item:
+            continue
+        left, right = item.split("=", 1)
+        left = left.strip()
+        right = right.strip()
+        if left and right:
+            mapping[left] = right
+    return mapping
+
+
+def _lookup_context_name(context: dict[str, Any], name: str) -> Any:
+    if name in context["variables"]:
+        return context["variables"][name]
+    if name in context["parameters"]:
+        return context["parameters"][name]
+    return name
+
+
+def _apply_subflow_inputs(context: dict[str, Any], mapping: dict[str, str]) -> None:
+    for local_name, source_name in mapping.items():
+        context["variables"][local_name] = _lookup_context_name(context, source_name)
+
+
+def _apply_subflow_outputs(context: dict[str, Any], mapping: dict[str, str]) -> None:
+    for target_name, local_name in mapping.items():
+        if local_name in context["variables"]:
+            context["variables"][target_name] = context["variables"][local_name]
 
 
 def _workflow_timeout_target(
@@ -1591,7 +2059,7 @@ def _validate_workflow_structure(
                     f"'{workflow_name}' image-condition node '{node_id}' references missing "
                     "anchor."
                 )
-        elif node_kind in {NODE_CONDITION, NODE_LOOP}:
+        elif node_kind in {NODE_CONDITION, NODE_LOOP, NODE_SWITCH}:
             source_name = str(node.get("source_name") or "")
             source_type = str(node.get("source_type") or "parameter")
             if source_type == "parameter" and source_name and source_name not in parameter_ids:
@@ -1625,6 +2093,7 @@ def _validate_workflow_structure(
             NODE_END,
             NODE_WAIT,
             NODE_MERGE,
+            NODE_SWITCH,
         }:
             issues.append(
                 f"Workflow '{workflow_name}' contains unsupported node type '{node_kind}'."
@@ -1654,6 +2123,18 @@ def _validate_workflow_structure(
             if not edge_index.get(node_id, {}).get(EDGE_DONE):
                 issues.append(
                     f"Workflow '{workflow_name}' loop node '{node_id}' is missing a done branch."
+                )
+        if node_kind == NODE_SWITCH:
+            has_case = any(
+                edge_index.get(node_id, {}).get(f"case_{index}") for index in range(1, 4)
+            )
+            if not has_case:
+                issues.append(
+                    f"Workflow '{workflow_name}' switch node '{node_id}' is missing case branches."
+                )
+            if not edge_index.get(node_id, {}).get("default"):
+                issues.append(
+                    f"Workflow '{workflow_name}' switch node '{node_id}' is missing default branch."
                 )
     return issues
 
@@ -1696,8 +2177,18 @@ class InputController:
             self._keyboard.release(key)
 
     def click(self, point: tuple[int, int], button: str = "left") -> None:
+        self.move_to(point)
+        self.click_current(button)
+
+    def move_to(self, point: tuple[int, int]) -> None:
         self._mouse.position = point
-        self._mouse.click(self._resolve_button(button))
+
+    def click_current(self, button: str = "left") -> None:
+        resolved = self._resolve_button(button)
+        self._mouse.press(resolved)
+        time.sleep(0.08)
+        self._mouse.release(resolved)
+        time.sleep(0.03)
 
     def scroll(self, amount: int) -> None:
         self._mouse.scroll(0, amount)
@@ -1710,6 +2201,79 @@ class InputController:
 
     def _resolve_button(self, raw_value: str) -> Any:
         return getattr(self._mouse_module.Button, raw_value.lower(), self._mouse_module.Button.left)
+
+
+def _click_input_controller(
+    input_controller: Any,
+    point: tuple[int, int] | None,
+    button: str,
+    *,
+    settle_ms: int,
+    stop_event: threading.Event,
+) -> None:
+    if point is None:
+        raise PlaybackError("Click target point is missing.")
+    move_to = getattr(input_controller, "move_to", None)
+    click_current = getattr(input_controller, "click_current", None)
+    if callable(move_to) and callable(click_current):
+        move_to(point)
+        if settle_ms > 0:
+            _sleep_ms(settle_ms, stop_event)
+        else:
+            _sleep_ms(120, stop_event)
+        click_current(button)
+        return
+    input_controller.click(point, button)
+
+
+def _click_settle_ms(delay_ms: int, action_started_at: float) -> int:
+    elapsed_ms = round((time.monotonic() - action_started_at) * 1000)
+    remaining_ms = max(0, int(delay_ms) - elapsed_ms)
+    if remaining_ms > 0:
+        return remaining_ms
+    return 100
+
+
+def _fallback_point_for_action(action: RecordedAction) -> tuple[int, int] | None:
+    if action.fallback_window_ratio is not None:
+        window = find_window_for_action(action)
+        if window is not None:
+            left, top, right, bottom = window.rect
+            ratio_x, ratio_y = action.fallback_window_ratio
+            return (
+                round(left + max(1, right - left) * ratio_x),
+                round(top + max(1, bottom - top) * ratio_y),
+            )
+    return action.fallback_screen_point
+
+
+def _emit_coordinate_fallback_event(
+    context: dict[str, Any],
+    *,
+    anchor: VisualAnchor,
+    action_index: int | None,
+    action_type: str,
+    click_point: tuple[int, int],
+    message: str,
+) -> None:
+    event = {
+        "kind": "anchor_match",
+        "ok": True,
+        "fallback": True,
+        "action_index": action_index,
+        "action_type": action_type,
+        "anchor_id": anchor.id,
+        "anchor_name": anchor.name,
+        "confidence": 0.0,
+        "bbox": None,
+        "click_point": click_point,
+        "method": "coordinate_fallback",
+        "message": message,
+    }
+    context["artifacts"].add_event(event)
+    on_event = context.get("on_event")
+    if on_event is not None:
+        on_event(event)
 
 
 class RecorderSession:
@@ -1754,6 +2318,7 @@ class RecorderSession:
         self._last_click_at = 0.0
         self._last_click_point: tuple[int, int] | None = None
         self._pressed_keys: set[str] = set()
+        self._pending_parent_anchor: VisualAnchor | None = None
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -1767,6 +2332,7 @@ class RecorderSession:
         self._last_action_at = self._started_at
         self._polling_stop.clear()
         self._capture_queue = queue.Queue()
+        self._pending_parent_anchor = None
         self._capture_worker = threading.Thread(
             target=self._process_capture_queue,
             name="visual-recorder-capture-worker",
@@ -1808,6 +2374,7 @@ class RecorderSession:
         self._raw_input_window = None
         self._raw_input_wnd_proc = None
         self._capture_worker = None
+        self._discard_pending_parent_anchor()
         _log(self.on_log, "Recording stopped.")
         return self.script
 
@@ -2256,6 +2823,60 @@ class RecorderSession:
         _log(self.on_log, f"Hotkey capture at cursor: ({int(x)}, {int(y)}).")
         self._capture_queue.put((int(x), int(y), button, "hotkey"))
 
+    def capture_parent_anchor_at_cursor(self) -> None:
+        try:
+            from pynput import mouse
+        except ImportError as exc:
+            raise OptionalDependencyError("pynput is required for parent anchor capture.") from exc
+        x, y = mouse.Controller().position
+        if self._is_ignored_point(int(x), int(y)):
+            _log(
+                self.on_log,
+                f"Ignored parent anchor capture inside recorder control window: ({x}, {y}).",
+            )
+            return
+        try:
+            window_info = foreground_window_info()
+            if window_info is not None and _point_in_window((int(x), int(y)), window_info):
+                screen = capture_window(window_info)
+            else:
+                window_info = None
+                screen = capture_screen()
+            relative_point = (int(x) - screen.origin[0], int(y) - screen.origin[1])
+            anchor = create_anchor_from_screenshot(
+                screen.image,
+                relative_point,
+                self.anchor_dir,
+                crop_size=self.crop_size * 2,
+                name=f"parent_{len(self.script.anchors) + 1}",
+                window_info=window_info,
+            )
+            anchor.image_path = f"anchors/{anchor.image_path}"
+            with self._lock:
+                self._discard_pending_parent_anchor_locked()
+                self._pending_parent_anchor = anchor
+            _log(
+                self.on_log,
+                f"Captured parent anchor by Ctrl at ({int(x)}, {int(y)}); "
+                "it will apply to the next click.",
+            )
+        except Exception as exc:  # noqa: BLE001 - recorders must not crash keyboard hooks.
+            _log(self.on_log, f"Parent anchor capture failed: {exc}")
+
+    def _discard_pending_parent_anchor(self) -> None:
+        with self._lock:
+            self._discard_pending_parent_anchor_locked()
+
+    def _discard_pending_parent_anchor_locked(self) -> None:
+        anchor = self._pending_parent_anchor
+        self._pending_parent_anchor = None
+        if anchor is None:
+            return
+        try:
+            resolve_anchor_image_path(anchor, self.project_dir).unlink(missing_ok=True)
+        except OSError:
+            return
+
     def _process_capture_queue(self) -> None:
         while True:
             item = self._capture_queue.get()
@@ -2278,14 +2899,30 @@ class RecorderSession:
             _log(self.on_log, f"Ignored capture inside recorder control window: ({x}, {y}).")
             return
         try:
-            screen = capture_screen()
+            window_info = foreground_window_info()
+            if window_info is not None and _point_in_window((x, y), window_info):
+                screen = capture_window(window_info)
+            else:
+                window_info = None
+                screen = capture_screen()
             relative_point = (x - screen.origin[0], y - screen.origin[1])
+            parent_anchor = self._pending_parent_anchor
+            parent_anchor_id = parent_anchor.id if parent_anchor is not None else None
+            if parent_anchor is not None and not _anchor_window_matches(parent_anchor, window_info):
+                _log(
+                    self.on_log,
+                    "Discarded pending parent anchor because the active window changed.",
+                )
+                self._discard_pending_parent_anchor()
+                parent_anchor_id = None
             anchor = create_anchor_from_screenshot(
                 screen.image,
                 relative_point,
                 self.anchor_dir,
                 crop_size=self.crop_size,
                 name=f"click_{len(self.script.anchors) + 1}",
+                parent_anchor_id=parent_anchor_id,
+                window_info=window_info,
             )
             anchor.image_path = f"anchors/{anchor.image_path}"
             action = RecordedAction(
@@ -2293,11 +2930,27 @@ class RecorderSession:
                 anchor_id=anchor.id,
                 button=button,
                 delay_ms=self._elapsed_since_last_action(),
+                fallback_screen_point=(int(x), int(y)),
+                fallback_window_ratio=_window_click_ratio((int(x), int(y)), window_info)
+                if window_info is not None
+                else None,
+                fallback_window_title=window_info.title if window_info is not None else "",
+                fallback_window_class=window_info.class_name if window_info is not None else "",
+                fallback_window_process=window_info.process_name if window_info is not None else "",
             )
             with self._lock:
+                if parent_anchor_id is not None and self._pending_parent_anchor is not None:
+                    self.script.anchors.append(self._pending_parent_anchor)
+                    self._pending_parent_anchor = None
                 self.script.anchors.append(anchor)
                 self.script.actions.append(action)
-            _log(self.on_log, f"Captured anchor ({source}): {anchor.name} at ({x}, {y})")
+            parent_note = " with parent anchor" if anchor.parent_anchor_id else ""
+            window_note = f" in {anchor.window_process}" if anchor.window_process else ""
+            _log(
+                self.on_log,
+                f"Captured anchor ({source}): {anchor.name} at ({x}, {y})"
+                f"{parent_note}{window_note}",
+            )
             self._emit_change()
         except Exception as exc:  # noqa: BLE001 - recorders must not crash input hooks.
             _log(self.on_log, f"Click capture failed: {exc}")
@@ -2310,6 +2963,9 @@ class RecorderSession:
             _log(self.on_log, "Emergency stop key/combo pressed.")
             if self.on_stop_requested is not None:
                 self.on_stop_requested()
+            return
+        if normalized == "ctrl":
+            self.capture_parent_anchor_at_cursor()
             return
         if normalized in self.emergency_stop_combo:
             return
@@ -2362,6 +3018,7 @@ class RecorderSession:
 
 def _wait_for_anchor(
     anchor: VisualAnchor,
+    anchors: dict[str, VisualAnchor],
     timeout_ms: int,
     retry_ms: int,
     screen_provider: Callable[[], ScreenFrame],
@@ -2374,9 +3031,14 @@ def _wait_for_anchor(
     last_result: MatchResult | None = None
     while time.monotonic() <= deadline:
         _raise_if_stopped(stop_event)
-        frame = screen_provider()
+        frame = capture_for_anchor(anchor, screen_provider)
         last_frame = frame
-        result = match_anchor(frame.image, anchor, project_dir=project_dir)
+        result = match_anchor_with_parent(
+            frame.image,
+            anchor,
+            anchors,
+            project_dir=project_dir,
+        )
         last_result = result
         if result.found and result.click_point is not None:
             return result, frame
@@ -2458,6 +3120,18 @@ def _optional_int(value: Any) -> int | None:
     if value is None or value == "":
         return None
     return int(value)
+
+
+def _optional_int_pair(value: Any) -> tuple[int, int] | None:
+    if not value:
+        return None
+    return (int(value[0]), int(value[1]))
+
+
+def _optional_float_pair(value: Any) -> tuple[float, float] | None:
+    if not value:
+        return None
+    return (float(value[0]), float(value[1]))
 
 
 def _normalize_parameter_type(value: Any) -> str:
