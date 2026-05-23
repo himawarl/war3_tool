@@ -1,0 +1,3216 @@
+from __future__ import annotations
+
+import json
+import queue
+import shutil
+import sys
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+SCRIPT_VERSION = "2.0"
+DEFAULT_CROP_SIZE = 96
+DEFAULT_THRESHOLD = 0.82
+DEFAULT_TIMEOUT_MS = 2000
+DEFAULT_RETRY_MS = 100
+DEFAULT_SETTINGS = {
+    "stop_hotkey": "esc",
+    "default_timeout_ms": DEFAULT_TIMEOUT_MS,
+    "default_retry_ms": DEFAULT_RETRY_MS,
+    "allow_coordinate_fallback": True,
+    "workflow_edited": False,
+}
+
+CLICK_ANCHOR = "click_anchor"
+PRESS_KEY = "press_key"
+HOTKEY = "hotkey"
+WAIT = "wait"
+WAIT_IMAGE = "wait_image"
+SCROLL = "scroll"
+
+TIMEOUT_NEXT = "next"
+TIMEOUT_STOP = "stop"
+TIMEOUT_RETRY_STEP = "retry_step"
+TIMEOUT_POLICIES = {TIMEOUT_NEXT, TIMEOUT_STOP, TIMEOUT_RETRY_STEP}
+
+EDGE_SUCCESS = "success"
+EDGE_TIMEOUT = "timeout"
+EDGE_NEXT = "next"
+EDGE_TRUE = "true"
+EDGE_FALSE = "false"
+EDGE_FOUND = "found"
+EDGE_NOT_FOUND = "not_found"
+EDGE_DONE = "done"
+
+MATCH_TEMPLATE = "template"
+MATCH_ORB = "orb"
+MATCH_TEMPLATE_ORB = "template_orb"
+
+NODE_START = "start"
+NODE_END = "end"
+NODE_ACTION = "action"
+NODE_CONDITION = "condition"
+NODE_IMAGE_CONDITION = "image_condition"
+NODE_WAIT = "wait"
+NODE_SUBFLOW = "subflow"
+NODE_SET_VARIABLE = "set_variable"
+NODE_LOOP = "loop"
+NODE_MERGE = "merge"
+NODE_SWITCH = "switch"
+
+PARAM_BOOL = "bool"
+PARAM_STRING = "string"
+PARAM_NUMBER = "number"
+
+
+class OptionalDependencyError(RuntimeError):
+    """Raised when an optional runtime dependency is required but missing."""
+
+
+class PlaybackStoppedError(RuntimeError):
+    """Raised when playback is stopped by the user."""
+
+
+class PlaybackError(RuntimeError):
+    """Raised when a playback action cannot be completed safely."""
+
+
+class PlaybackTimeoutError(PlaybackError):
+    """Raised when a workflow step times out while waiting for a condition."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        frame: ScreenFrame | None = None,
+        match: MatchResult | None = None,
+        anchor_id: str | None = None,
+        anchor_name: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.frame = frame
+        self.match = match
+        self.anchor_id = anchor_id
+        self.anchor_name = anchor_name
+
+
+@dataclass(frozen=True, slots=True)
+class ScreenFrame:
+    image: Any
+    origin: tuple[int, int] = (0, 0)
+
+
+@dataclass(frozen=True, slots=True)
+class MatchResult:
+    found: bool
+    confidence: float
+    bbox: tuple[int, int, int, int] | None = None
+    click_point: tuple[int, int] | None = None
+    method: str = MATCH_TEMPLATE
+    message: str = ""
+
+    @property
+    def absolute_click_point(self) -> tuple[int, int] | None:
+        return self.click_point
+
+
+@dataclass(frozen=True, slots=True)
+class WindowInfo:
+    title: str
+    class_name: str
+    process_name: str
+    process_id: int
+    rect: tuple[int, int, int, int]
+
+
+@dataclass(slots=True)
+class VisualAnchor:
+    id: str
+    name: str
+    image_path: str
+    crop_size: tuple[int, int]
+    click_offset_ratio: tuple[float, float]
+    match_method: str = MATCH_TEMPLATE_ORB
+    threshold: float = DEFAULT_THRESHOLD
+    parent_anchor_id: str | None = None
+    window_title: str = ""
+    window_class: str = ""
+    window_process: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["crop_size"] = list(self.crop_size)
+        data["click_offset_ratio"] = list(self.click_offset_ratio)
+        if self.parent_anchor_id is None:
+            data.pop("parent_anchor_id", None)
+        for key in ("window_title", "window_class", "window_process"):
+            if not data.get(key):
+                data.pop(key, None)
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> VisualAnchor:
+        return cls(
+            id=str(data["id"]),
+            name=str(data.get("name") or data["id"]),
+            image_path=str(data["image_path"]),
+            crop_size=_pair(data.get("crop_size"), (DEFAULT_CROP_SIZE, DEFAULT_CROP_SIZE)),
+            click_offset_ratio=_float_pair(data.get("click_offset_ratio"), (0.5, 0.5)),
+            match_method=str(data.get("match_method") or MATCH_TEMPLATE_ORB),
+            threshold=float(data.get("threshold", DEFAULT_THRESHOLD)),
+            parent_anchor_id=data.get("parent_anchor_id"),
+            window_title=str(data.get("window_title") or ""),
+            window_class=str(data.get("window_class") or ""),
+            window_process=str(data.get("window_process") or ""),
+        )
+
+
+@dataclass(slots=True)
+class RecordedAction:
+    type: str
+    delay_ms: int = 0
+    timeout_ms: int = DEFAULT_TIMEOUT_MS
+    retry_ms: int = DEFAULT_RETRY_MS
+    timeout_policy: str = TIMEOUT_NEXT
+    timeout_target_index: int | None = None
+    anchor_id: str | None = None
+    button: str | None = None
+    key: str | None = None
+    keys: list[str] = field(default_factory=list)
+    amount: int | None = None
+    fallback_screen_point: tuple[int, int] | None = None
+    fallback_window_ratio: tuple[float, float] | None = None
+    fallback_window_title: str = ""
+    fallback_window_class: str = ""
+    fallback_window_process: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        data = {}
+        for key, value in asdict(self).items():
+            if value is None or value == []:
+                continue
+            if key == "delay_ms" and value == 0:
+                continue
+            if key in {"fallback_screen_point", "fallback_window_ratio"} and value is not None:
+                data[key] = list(value)
+                continue
+            if key.startswith("fallback_window_") and value == "":
+                continue
+            data[key] = value
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RecordedAction:
+        return cls(
+            type=str(data["type"]),
+            delay_ms=int(data.get("delay_ms", 0)),
+            timeout_ms=int(data.get("timeout_ms", DEFAULT_TIMEOUT_MS)),
+            retry_ms=int(data.get("retry_ms", DEFAULT_RETRY_MS)),
+            timeout_policy=_normalize_timeout_policy(data.get("timeout_policy")),
+            timeout_target_index=_optional_int(data.get("timeout_target_index")),
+            anchor_id=data.get("anchor_id"),
+            button=data.get("button"),
+            key=data.get("key"),
+            keys=list(data.get("keys", [])),
+            amount=data.get("amount"),
+            fallback_screen_point=_optional_int_pair(data.get("fallback_screen_point")),
+            fallback_window_ratio=_optional_float_pair(data.get("fallback_window_ratio")),
+            fallback_window_title=str(data.get("fallback_window_title") or ""),
+            fallback_window_class=str(data.get("fallback_window_class") or ""),
+            fallback_window_process=str(data.get("fallback_window_process") or ""),
+        )
+
+
+@dataclass(slots=True)
+class RuntimeParameter:
+    id: str
+    name: str
+    type: str = PARAM_BOOL
+    default: Any = False
+    description: str = ""
+    options: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "type": self.type,
+            "default": self.default,
+            "description": self.description,
+            "options": self.options,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RuntimeParameter:
+        return cls(
+            id=str(data["id"]),
+            name=str(data.get("name") or data["id"]),
+            type=_normalize_parameter_type(data.get("type")),
+            default=data.get("default"),
+            description=str(data.get("description") or ""),
+            options=[str(item) for item in data.get("options", [])],
+        )
+
+
+@dataclass(slots=True)
+class WorkflowSubflow:
+    id: str
+    name: str
+    workflow: dict[str, Any]
+    inputs: list[str] = field(default_factory=list)
+    outputs: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "workflow": self.workflow,
+            "inputs": self.inputs,
+            "outputs": self.outputs,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> WorkflowSubflow:
+        return cls(
+            id=str(data["id"]),
+            name=str(data.get("name") or data["id"]),
+            workflow=_normalize_workflow(data.get("workflow")),
+            inputs=[str(item) for item in data.get("inputs", [])],
+            outputs=[str(item) for item in data.get("outputs", [])],
+        )
+
+
+@dataclass(slots=True)
+class RuntimeParameterPreset:
+    id: str
+    name: str
+    values: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "name": self.name, "values": self.values}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RuntimeParameterPreset:
+        return cls(
+            id=str(data["id"]),
+            name=str(data.get("name") or data["id"]),
+            values=dict(data.get("values", {})),
+        )
+
+
+@dataclass(slots=True)
+class VisualScript:
+    version: str = SCRIPT_VERSION
+    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    anchors: list[VisualAnchor] = field(default_factory=list)
+    actions: list[RecordedAction] = field(default_factory=list)
+    parameters: list[RuntimeParameter] = field(default_factory=list)
+    parameter_presets: list[RuntimeParameterPreset] = field(default_factory=list)
+    variables: dict[str, Any] = field(default_factory=dict)
+    subflows: list[WorkflowSubflow] = field(default_factory=list)
+    workflow: dict[str, Any] = field(
+        default_factory=lambda: {"entry": "", "nodes": [], "edges": []}
+    )
+    settings: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_SETTINGS))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "created_at": self.created_at,
+            "anchors": [anchor.to_dict() for anchor in self.anchors],
+            "actions": [action.to_dict() for action in self.actions],
+            "parameters": [parameter.to_dict() for parameter in self.parameters],
+            "parameter_presets": [preset.to_dict() for preset in self.parameter_presets],
+            "variables": self.variables,
+            "subflows": [subflow.to_dict() for subflow in self.subflows],
+            "workflow": self.workflow,
+            "settings": self.settings,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> VisualScript:
+        settings = dict(DEFAULT_SETTINGS)
+        settings.update(data.get("settings", {}))
+        return cls(
+            version=str(data.get("version") or SCRIPT_VERSION),
+            created_at=str(data.get("created_at") or datetime.now(UTC).isoformat()),
+            anchors=[VisualAnchor.from_dict(item) for item in data.get("anchors", [])],
+            actions=[RecordedAction.from_dict(item) for item in data.get("actions", [])],
+            parameters=[RuntimeParameter.from_dict(item) for item in data.get("parameters", [])],
+            parameter_presets=[
+                RuntimeParameterPreset.from_dict(item) for item in data.get("parameter_presets", [])
+            ],
+            variables=dict(data.get("variables", {})),
+            subflows=[WorkflowSubflow.from_dict(item) for item in data.get("subflows", [])],
+            workflow=_normalize_workflow(data.get("workflow")),
+            settings=settings,
+        )
+
+
+def save_script(script: VisualScript, path: str | Path) -> Path:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(script.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    return target
+
+
+def load_script(path: str | Path) -> VisualScript:
+    return VisualScript.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+def has_admin_privileges() -> bool:
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+class _ExecutionArtifacts:
+    def __init__(self, project_dir: str | Path | None, run_kind: str) -> None:
+        self.run_dir: Path | None = None
+        self.log_path: Path | None = None
+        self.events_path: Path | None = None
+        self._log_lines: list[str] = []
+        self._events: list[dict[str, Any]] = []
+        if project_dir is None:
+            return
+        base_dir = Path(project_dir) / ".playback_runs"
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.run_dir = base_dir / f"{run_kind}_{stamp}_{uuid.uuid4().hex[:6]}"
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.log_path = self.run_dir / "execution.log"
+        self.events_path = self.run_dir / "events.json"
+
+    def add_log(self, message: str) -> None:
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        self._log_lines.append(f"[{timestamp}] {message}")
+
+    def add_event(self, event: dict[str, Any]) -> None:
+        self._events.append(dict(event))
+
+    def save_failure_image(self, name: str, frame: ScreenFrame | None) -> Path | None:
+        if self.run_dir is None or frame is None:
+            return None
+        cv2 = _require_cv2()
+        image_path = self.run_dir / f"{_safe_file_stem(name)}.png"
+        if cv2.imwrite(str(image_path), frame.image):
+            return image_path
+        return None
+
+    def finalize(self) -> None:
+        if self.log_path is not None:
+            self.log_path.write_text("\n".join(self._log_lines), encoding="utf-8")
+        if self.events_path is not None:
+            self.events_path.write_text(
+                json.dumps(self._events, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+
+def build_linear_workflow(script: VisualScript) -> dict[str, Any]:
+    start_node_id = "start_main"
+    end_node_id = "end_main"
+    nodes = []
+    edges = []
+    previous_id = start_node_id
+    for index, action in enumerate(script.actions):
+        node_id = action_node_id(index)
+        nodes.append(
+            {
+                "id": node_id,
+                "node_kind": NODE_ACTION,
+                "action_index": index,
+                "name": action_label(action, script.anchors, index),
+                "x": 240 + index * 240,
+                "y": 0,
+            }
+        )
+        edges.append({"source": previous_id, "target": node_id, "kind": EDGE_NEXT})
+        previous_id = node_id
+        if action.timeout_policy == TIMEOUT_RETRY_STEP and action.timeout_target_index is not None:
+            edges.append(
+                {
+                    "source": node_id,
+                    "target": action_node_id(action.timeout_target_index),
+                    "kind": EDGE_TIMEOUT,
+                }
+            )
+    nodes.extend(
+        [
+            {"id": start_node_id, "node_kind": NODE_START, "name": "Start", "x": 0, "y": 0},
+            {
+                "id": end_node_id,
+                "node_kind": NODE_END,
+                "name": "End",
+                "x": 240 + len(script.actions) * 240,
+                "y": 0,
+            },
+        ]
+    )
+    edges.append({"source": previous_id, "target": end_node_id, "kind": EDGE_SUCCESS})
+    return {"entry": start_node_id, "nodes": nodes, "edges": edges}
+
+
+def validate_visual_script(script: VisualScript) -> list[str]:
+    issues: list[str] = []
+    parameter_ids = [parameter.id for parameter in script.parameters]
+    if len(set(parameter_ids)) != len(parameter_ids):
+        issues.append("Runtime parameters contain duplicate ids.")
+    preset_ids = [preset.id for preset in script.parameter_presets]
+    if len(set(preset_ids)) != len(preset_ids):
+        issues.append("Parameter presets contain duplicate ids.")
+    for preset in script.parameter_presets:
+        unknown_keys = sorted(set(preset.values) - set(parameter_ids))
+        if unknown_keys:
+            issues.append(
+                f"Parameter preset '{preset.name}' references unknown parameters: "
+                f"{', '.join(unknown_keys)}."
+            )
+
+    anchor_ids = [anchor.id for anchor in script.anchors]
+    if len(set(anchor_ids)) != len(anchor_ids):
+        issues.append("Anchors contain duplicate ids.")
+    anchor_id_set = set(anchor_ids)
+    for anchor in script.anchors:
+        if anchor.parent_anchor_id and anchor.parent_anchor_id not in anchor_id_set:
+            issues.append(
+                f"Anchor '{anchor.name}' references missing parent anchor "
+                f"'{anchor.parent_anchor_id}'."
+            )
+
+    subflow_ids = [subflow.id for subflow in script.subflows]
+    if len(set(subflow_ids)) != len(subflow_ids):
+        issues.append("Subflows contain duplicate ids.")
+
+    workflows = [
+        (
+            "main",
+            script.workflow if script.workflow.get("nodes") else build_linear_workflow(script),
+        )
+    ]
+    workflows.extend((subflow.name, subflow.workflow) for subflow in script.subflows)
+    known_subflows = set(subflow_ids)
+    derived_variable_ids = set(script.variables)
+    for _workflow_name, workflow in workflows:
+        for node in workflow.get("nodes", []):
+            if _workflow_node_kind(node) == NODE_SET_VARIABLE and node.get("variable_name"):
+                derived_variable_ids.add(str(node.get("variable_name")))
+    for workflow_name, workflow in workflows:
+        issues.extend(
+            _validate_workflow_structure(
+                workflow,
+                workflow_name=workflow_name,
+                actions=script.actions,
+                anchors=script.anchors,
+                parameter_ids=set(parameter_ids),
+                variable_ids=derived_variable_ids,
+                known_subflows=known_subflows,
+            )
+        )
+    return issues
+
+
+def action_node_id(index: int) -> str:
+    return f"action_{index + 1}"
+
+
+def action_label(
+    action: RecordedAction,
+    anchors: list[VisualAnchor],
+    index: int,
+) -> str:
+    prefix = f"{index + 1}. {action.type}"
+    if action.anchor_id:
+        anchor_name = anchor_display_name(action.anchor_id, anchors)
+        return f"{prefix}: {anchor_name}"
+    if action.key:
+        return f"{prefix}: {action.key}"
+    if action.keys:
+        return f"{prefix}: {'+'.join(action.keys)}"
+    if action.amount is not None:
+        return f"{prefix}: {action.amount}"
+    return prefix
+
+
+def anchor_display_name(anchor_id: str, anchors: list[VisualAnchor]) -> str:
+    for anchor in anchors:
+        if anchor.id == anchor_id:
+            return anchor.name or anchor.id
+    return anchor_id
+
+
+def copy_project_assets(
+    script: VisualScript,
+    source_project_dir: Path,
+    target_project_dir: Path,
+) -> None:
+    anchor_dir = target_project_dir / "anchors"
+    anchor_dir.mkdir(parents=True, exist_ok=True)
+    for anchor in script.anchors:
+        source = resolve_anchor_image_path(anchor, source_project_dir)
+        target = anchor_dir / Path(anchor.image_path).name
+        if source.resolve() != target.resolve():
+            shutil.copyfile(source, target)
+        anchor.image_path = target.relative_to(target_project_dir).as_posix()
+
+
+def create_anchor_from_screenshot(
+    image: Any,
+    click_point: tuple[int, int],
+    anchor_dir: str | Path,
+    *,
+    crop_size: int | tuple[int, int] = DEFAULT_CROP_SIZE,
+    name: str | None = None,
+    threshold: float = DEFAULT_THRESHOLD,
+    match_method: str = MATCH_TEMPLATE_ORB,
+    parent_anchor_id: str | None = None,
+    window_info: WindowInfo | None = None,
+) -> VisualAnchor:
+    cv2 = _require_cv2()
+    width, height = _normalize_size(crop_size)
+    crop, offset_ratio = crop_around_point(image, click_point, (width, height))
+    anchor_id = uuid.uuid4().hex[:10]
+    anchor_name = name or f"anchor_{anchor_id}"
+    target_dir = Path(anchor_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    image_name = f"{_safe_file_stem(anchor_name)}_{anchor_id}.png"
+    image_path = target_dir / image_name
+    if not cv2.imwrite(str(image_path), crop):
+        raise OSError(f"Failed to write anchor image: {image_path}")
+    return VisualAnchor(
+        id=anchor_id,
+        name=anchor_name,
+        image_path=image_path.name,
+        crop_size=(int(crop.shape[1]), int(crop.shape[0])),
+        click_offset_ratio=offset_ratio,
+        match_method=match_method,
+        threshold=threshold,
+        parent_anchor_id=parent_anchor_id,
+        window_title=window_info.title if window_info is not None else "",
+        window_class=window_info.class_name if window_info is not None else "",
+        window_process=window_info.process_name if window_info is not None else "",
+    )
+
+
+def crop_around_point(
+    image: Any,
+    click_point: tuple[int, int],
+    crop_size: tuple[int, int],
+) -> tuple[Any, tuple[float, float]]:
+    x, y = click_point
+    crop_width, crop_height = crop_size
+    image_height, image_width = image.shape[:2]
+    left = max(0, min(int(x) - crop_width // 2, max(0, image_width - crop_width)))
+    top = max(0, min(int(y) - crop_height // 2, max(0, image_height - crop_height)))
+    right = min(image_width, left + crop_width)
+    bottom = min(image_height, top + crop_height)
+    crop = image[top:bottom, left:right].copy()
+    actual_width = max(1, right - left)
+    actual_height = max(1, bottom - top)
+    offset_ratio = (
+        _clamp((int(x) - left) / actual_width, 0.0, 1.0),
+        _clamp((int(y) - top) / actual_height, 0.0, 1.0),
+    )
+    return crop, offset_ratio
+
+
+def click_point_from_match(
+    bbox: tuple[int, int, int, int],
+    click_offset_ratio: tuple[float, float],
+) -> tuple[int, int]:
+    left, top, width, height = bbox
+    ratio_x, ratio_y = click_offset_ratio
+    return (round(left + width * ratio_x), round(top + height * ratio_y))
+
+
+def point_in_regions(
+    point: tuple[int, int],
+    regions: list[tuple[int, int, int, int]],
+) -> bool:
+    x, y = point
+    for left, top, width, height in regions:
+        if left <= x <= left + width and top <= y <= top + height:
+            return True
+    return False
+
+
+def capture_screen(region: dict[str, int] | None = None) -> ScreenFrame:
+    try:
+        import mss
+        import numpy as np
+    except ImportError as exc:
+        raise OptionalDependencyError("mss and numpy are required for screen capture.") from exc
+
+    cv2 = _require_cv2()
+    with mss.mss() as screen:
+        monitor = region or screen.monitors[0]
+        shot = screen.grab(monitor)
+        image = cv2.cvtColor(np.asarray(shot), cv2.COLOR_BGRA2BGR)
+        return ScreenFrame(image=image, origin=(int(monitor["left"]), int(monitor["top"])))
+
+
+def capture_window(window: WindowInfo) -> ScreenFrame:
+    left, top, right, bottom = window.rect
+    width = max(1, right - left)
+    height = max(1, bottom - top)
+    return capture_screen({"left": left, "top": top, "width": width, "height": height})
+
+
+def capture_for_anchor(
+    anchor: VisualAnchor,
+    screen_provider: Callable[[], ScreenFrame] = capture_screen,
+) -> ScreenFrame:
+    if anchor.window_title or anchor.window_class or anchor.window_process:
+        window = find_window_for_anchor(anchor)
+        if window is not None:
+            try:
+                return capture_window(window)
+            except Exception:
+                pass
+    return screen_provider()
+
+
+def foreground_window_info() -> WindowInfo | None:
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    return _window_info_from_handle(int(hwnd))
+
+
+def find_window_for_anchor(anchor: VisualAnchor) -> WindowInfo | None:
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    enum_windows_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    best_window: WindowInfo | None = None
+    best_score = 0
+
+    def callback(hwnd: int, _lparam: int) -> bool:
+        nonlocal best_window, best_score
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        window = _window_info_from_handle(int(hwnd))
+        if window is None:
+            return True
+        score = _window_match_score(anchor, window)
+        if score > best_score:
+            best_score = score
+            best_window = window
+        return True
+
+    user32.EnumWindows(enum_windows_proc(callback), 0)
+    return best_window if best_score >= 3 else None
+
+
+def _window_match_score(anchor: VisualAnchor, window: WindowInfo) -> int:
+    return _window_match_score_values(
+        title=anchor.window_title,
+        class_name=anchor.window_class,
+        process_name=anchor.window_process,
+        window=window,
+    )
+
+
+def _window_match_score_values(
+    *,
+    title: str,
+    class_name: str,
+    process_name: str,
+    window: WindowInfo,
+) -> int:
+    score = 0
+    if process_name and process_name.lower() == window.process_name.lower():
+        score += 4
+    if class_name and class_name == window.class_name:
+        score += 3
+    if title:
+        anchor_title = title.lower()
+        window_title = window.title.lower()
+        if anchor_title == window_title:
+            score += 4
+        elif anchor_title in window_title or window_title in anchor_title:
+            score += 2
+    return score
+
+
+def find_window_for_action(action: RecordedAction) -> WindowInfo | None:
+    if sys.platform != "win32":
+        return None
+    if not (
+        action.fallback_window_title
+        or action.fallback_window_class
+        or action.fallback_window_process
+    ):
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    enum_windows_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    best_window: WindowInfo | None = None
+    best_score = 0
+
+    def callback(hwnd: int, _lparam: int) -> bool:
+        nonlocal best_window, best_score
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        window = _window_info_from_handle(int(hwnd))
+        if window is None:
+            return True
+        score = _window_match_score_values(
+            title=action.fallback_window_title,
+            class_name=action.fallback_window_class,
+            process_name=action.fallback_window_process,
+            window=window,
+        )
+        if score > best_score:
+            best_score = score
+            best_window = window
+        return True
+
+    user32.EnumWindows(enum_windows_proc(callback), 0)
+    return best_window if best_score >= 3 else None
+
+
+def _point_in_window(point: tuple[int, int], window: WindowInfo) -> bool:
+    x, y = point
+    left, top, right, bottom = window.rect
+    return left <= x <= right and top <= y <= bottom
+
+
+def _window_click_ratio(point: tuple[int, int], window: WindowInfo) -> tuple[float, float]:
+    x, y = point
+    left, top, right, bottom = window.rect
+    width = max(1, right - left)
+    height = max(1, bottom - top)
+    return (_clamp((x - left) / width, 0.0, 1.0), _clamp((y - top) / height, 0.0, 1.0))
+
+
+def _anchor_window_matches(anchor: VisualAnchor, window: WindowInfo | None) -> bool:
+    if not (anchor.window_title or anchor.window_class or anchor.window_process):
+        return True
+    if window is None:
+        return False
+    return _window_match_score(anchor, window) >= 3
+
+
+def _window_info_from_handle(hwnd: int) -> WindowInfo | None:
+    if sys.platform != "win32" or not hwnd:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    title_length = user32.GetWindowTextLengthW(hwnd)
+    title_buffer = ctypes.create_unicode_buffer(title_length + 1)
+    user32.GetWindowTextW(hwnd, title_buffer, title_length + 1)
+    class_buffer = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, class_buffer, 256)
+    rect = wintypes.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return None
+    if rect.right <= rect.left or rect.bottom <= rect.top:
+        return None
+    process_id = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
+    return WindowInfo(
+        title=title_buffer.value,
+        class_name=class_buffer.value,
+        process_name=_process_name_from_id(int(process_id.value)),
+        process_id=int(process_id.value),
+        rect=(int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)),
+    )
+
+
+def _process_name_from_id(process_id: int) -> str:
+    if sys.platform != "win32" or process_id <= 0:
+        return ""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    process_query_limited_information = 0x1000
+    handle = kernel32.OpenProcess(process_query_limited_information, False, process_id)
+    if not handle:
+        return ""
+    try:
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(buffer))
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return Path(buffer.value).name
+        return ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def resolve_anchor_image_path(anchor: VisualAnchor, project_dir: str | Path | None = None) -> Path:
+    raw_path = Path(anchor.image_path)
+    if raw_path.is_absolute():
+        return raw_path
+    if project_dir is None:
+        return raw_path
+    project_path = Path(project_dir)
+    direct = project_path / raw_path
+    if direct.exists():
+        return direct
+    return project_path / "anchors" / raw_path.name
+
+
+def load_anchor_image(anchor: VisualAnchor, project_dir: str | Path | None = None) -> Any:
+    cv2 = _require_cv2()
+    image_path = resolve_anchor_image_path(anchor, project_dir)
+    image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+    if image is None:
+        raise FileNotFoundError(f"Anchor image not found or unreadable: {image_path}")
+    return image
+
+
+def match_anchor(
+    screen_image: Any,
+    anchor: VisualAnchor,
+    *,
+    project_dir: str | Path | None = None,
+) -> MatchResult:
+    template = load_anchor_image(anchor, project_dir)
+    method = anchor.match_method
+    if method in {MATCH_TEMPLATE, MATCH_TEMPLATE_ORB}:
+        result = match_template(screen_image, template, anchor.click_offset_ratio, anchor.threshold)
+        if result.found or method == MATCH_TEMPLATE:
+            return result
+    if method in {MATCH_ORB, MATCH_TEMPLATE_ORB}:
+        return match_orb(screen_image, template, anchor.click_offset_ratio, anchor.threshold)
+    return MatchResult(False, 0.0, method=method, message=f"Unknown match method: {method}")
+
+
+def match_anchor_with_parent(
+    screen_image: Any,
+    anchor: VisualAnchor,
+    anchors: dict[str, VisualAnchor],
+    *,
+    project_dir: str | Path | None = None,
+) -> MatchResult:
+    if not anchor.parent_anchor_id:
+        return match_anchor(screen_image, anchor, project_dir=project_dir)
+    parent = anchors.get(anchor.parent_anchor_id)
+    if parent is None:
+        return MatchResult(
+            False,
+            0.0,
+            method=anchor.match_method,
+            message=f"Parent anchor not found in script: {anchor.parent_anchor_id}",
+        )
+    parent_match = match_anchor(screen_image, parent, project_dir=project_dir)
+    if not parent_match.found or parent_match.bbox is None:
+        return MatchResult(
+            False,
+            parent_match.confidence,
+            method=parent_match.method,
+            message=f"Parent anchor not found: {parent.name}. {parent_match.message}",
+        )
+    left, top, width, height = parent_match.bbox
+    search_image = screen_image[top : top + height, left : left + width]
+    child_match = match_anchor(search_image, anchor, project_dir=project_dir)
+    if child_match.bbox is None:
+        return child_match
+    child_left, child_top, child_width, child_height = child_match.bbox
+    bbox = (left + child_left, top + child_top, child_width, child_height)
+    click_point = None
+    if child_match.click_point is not None:
+        click_point = (left + child_match.click_point[0], top + child_match.click_point[1])
+    return MatchResult(
+        found=child_match.found,
+        confidence=child_match.confidence,
+        bbox=bbox,
+        click_point=click_point,
+        method=f"parent_{child_match.method}",
+        message=child_match.message,
+    )
+
+
+def match_template(
+    screen_image: Any,
+    template_image: Any,
+    click_offset_ratio: tuple[float, float] = (0.5, 0.5),
+    threshold: float = DEFAULT_THRESHOLD,
+) -> MatchResult:
+    cv2 = _require_cv2()
+    template_is_too_large = (
+        screen_image.shape[0] < template_image.shape[0]
+        or screen_image.shape[1] < template_image.shape[1]
+    )
+    if template_is_too_large:
+        return MatchResult(
+            False,
+            0.0,
+            method=MATCH_TEMPLATE,
+            message="Template is larger than screen.",
+        )
+
+    screen_gray = cv2.cvtColor(screen_image, cv2.COLOR_BGR2GRAY)
+    template_gray = cv2.cvtColor(template_image, cv2.COLOR_BGR2GRAY)
+    use_sqdiff = float(template_gray.std()) < 1.0
+    cv_method = cv2.TM_SQDIFF_NORMED if use_sqdiff else cv2.TM_CCOEFF_NORMED
+    values = cv2.matchTemplate(screen_gray, template_gray, cv_method)
+    min_value, max_value, min_location, max_location = cv2.minMaxLoc(values)
+    confidence = 1.0 - float(min_value) if use_sqdiff else float(max_value)
+    top_left = min_location if use_sqdiff else max_location
+    width = int(template_image.shape[1])
+    height = int(template_image.shape[0])
+    bbox = (int(top_left[0]), int(top_left[1]), width, height)
+    found = confidence >= threshold
+    return MatchResult(
+        found=found,
+        confidence=confidence,
+        bbox=bbox,
+        click_point=click_point_from_match(bbox, click_offset_ratio),
+        method=MATCH_TEMPLATE,
+        message="" if found else f"Template confidence {confidence:.3f} below {threshold:.3f}.",
+    )
+
+
+def match_orb(
+    screen_image: Any,
+    template_image: Any,
+    click_offset_ratio: tuple[float, float] = (0.5, 0.5),
+    threshold: float = 0.35,
+    *,
+    min_matches: int = 8,
+) -> MatchResult:
+    cv2 = _require_cv2()
+    import numpy as np
+
+    screen_gray = cv2.cvtColor(screen_image, cv2.COLOR_BGR2GRAY)
+    template_gray = cv2.cvtColor(template_image, cv2.COLOR_BGR2GRAY)
+    detector = cv2.ORB_create(nfeatures=1200)
+    template_points, template_desc = detector.detectAndCompute(template_gray, None)
+    screen_points, screen_desc = detector.detectAndCompute(screen_gray, None)
+    if template_desc is None or screen_desc is None:
+        return MatchResult(False, 0.0, method=MATCH_ORB, message="Not enough image features.")
+
+    matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
+    matches = sorted(matcher.match(template_desc, screen_desc), key=lambda item: item.distance)
+    good_matches = [item for item in matches if item.distance <= 72][:60]
+    if len(good_matches) < min_matches:
+        return MatchResult(
+            False,
+            len(good_matches) / min_matches,
+            method=MATCH_ORB,
+            message="Not enough ORB matches.",
+        )
+
+    source_points = np.float32(
+        [template_points[item.queryIdx].pt for item in good_matches]
+    ).reshape(-1, 1, 2)
+    target_points = np.float32([screen_points[item.trainIdx].pt for item in good_matches]).reshape(
+        -1, 1, 2
+    )
+    homography, mask = cv2.findHomography(source_points, target_points, cv2.RANSAC, 5.0)
+    if homography is None or mask is None:
+        return MatchResult(False, 0.0, method=MATCH_ORB, message="ORB homography failed.")
+
+    inliers = int(mask.sum())
+    confidence = min(1.0, inliers / max(min_matches, len(good_matches) * 0.65))
+    height, width = template_gray.shape
+    corners = np.float32([[0, 0], [width, 0], [width, height], [0, height]]).reshape(-1, 1, 2)
+    projected = cv2.perspectiveTransform(corners, homography).reshape(-1, 2)
+    left, top = projected.min(axis=0)
+    right, bottom = projected.max(axis=0)
+    bbox = (
+        max(0, round(float(left))),
+        max(0, round(float(top))),
+        max(1, round(float(right - left))),
+        max(1, round(float(bottom - top))),
+    )
+    found = confidence >= threshold
+    return MatchResult(
+        found=found,
+        confidence=confidence,
+        bbox=bbox,
+        click_point=click_point_from_match(bbox, click_offset_ratio),
+        method=MATCH_ORB,
+        message="" if found else f"ORB confidence {confidence:.3f} below {threshold:.3f}.",
+    )
+
+
+def dry_run_script(
+    script: VisualScript,
+    screen_frame: ScreenFrame,
+    *,
+    project_dir: str | Path | None = None,
+    runtime_parameters: dict[str, Any] | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+) -> list[dict[str, Any]]:
+    results, _variables = _execute_script(
+        script,
+        project_dir=project_dir,
+        screen_provider=lambda: screen_frame,
+        input_controller=_DryRunInputController(),
+        stop_event=threading.Event(),
+        dry_run=True,
+        runtime_parameters=runtime_parameters,
+        on_event=on_event,
+        run_kind="dry_run",
+    )
+    return results
+
+
+def playback_script(
+    script: VisualScript,
+    *,
+    project_dir: str | Path | None = None,
+    screen_provider: Callable[[], ScreenFrame] = capture_screen,
+    input_controller: Any | None = None,
+    stop_event: threading.Event | None = None,
+    on_log: Callable[[str], None] | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+    dry_run: bool = False,
+    runtime_parameters: dict[str, Any] | None = None,
+) -> None:
+    controller = input_controller or InputController()
+    local_stop = stop_event or threading.Event()
+    stop_listener = _start_stop_listener(local_stop, script.settings.get("stop_hotkey", "esc"))
+    try:
+        _execute_script(
+            script,
+            project_dir=project_dir,
+            screen_provider=screen_provider,
+            input_controller=controller,
+            stop_event=local_stop,
+            on_log=on_log,
+            dry_run=dry_run,
+            runtime_parameters=runtime_parameters,
+            on_event=on_event,
+            run_kind="dry_run" if dry_run else "playback",
+        )
+    finally:
+        if stop_listener is not None:
+            stop_listener.stop()
+
+
+def _execute_script(
+    script: VisualScript,
+    *,
+    project_dir: str | Path | None,
+    screen_provider: Callable[[], ScreenFrame],
+    input_controller: Any,
+    stop_event: threading.Event,
+    on_log: Callable[[str], None] | None = None,
+    dry_run: bool = False,
+    runtime_parameters: dict[str, Any] | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+    run_kind: str = "playback",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    linear_workflow = build_linear_workflow(script)
+    workflow_edited = bool(script.settings.get("workflow_edited", False)) or (
+        bool(script.workflow.get("nodes")) and script.workflow != linear_workflow
+    )
+    workflow = (
+        script.workflow if workflow_edited and script.workflow.get("nodes") else linear_workflow
+    )
+    artifacts = _ExecutionArtifacts(project_dir, run_kind)
+
+    def log_sink(message: str) -> None:
+        artifacts.add_log(message)
+        _log(on_log, message)
+
+    context = {
+        "parameters": _resolve_runtime_parameters(script.parameters, runtime_parameters),
+        "variables": dict(script.variables),
+        "results": [],
+        "subflows": {subflow.id: subflow for subflow in script.subflows},
+        "artifacts": artifacts,
+        "on_event": on_event,
+        "coordinate_fallback_enabled": bool(script.settings.get("allow_coordinate_fallback", True))
+        and not workflow_edited,
+    }
+    anchors = {anchor.id: anchor for anchor in script.anchors}
+    try:
+        _execute_workflow(
+            workflow,
+            script=script,
+            anchors=anchors,
+            project_dir=project_dir,
+            screen_provider=screen_provider,
+            input_controller=input_controller,
+            stop_event=stop_event,
+            on_log=log_sink,
+            dry_run=dry_run,
+            context=context,
+            workflow_name="main",
+        )
+    except Exception as exc:
+        if isinstance(exc, PlaybackTimeoutError):
+            image_path = artifacts.save_failure_image("timeout_failure", exc.frame)
+            if image_path is not None:
+                log_sink(f"Failure screenshot saved: {image_path}")
+        artifacts.finalize()
+        if artifacts.run_dir is not None:
+            _log(on_log, f"Run artifacts saved: {artifacts.run_dir}")
+        raise
+    artifacts.finalize()
+    if artifacts.run_dir is not None:
+        _log(on_log, f"Run artifacts saved: {artifacts.run_dir}")
+    return context["results"], context["variables"]
+
+
+def _execute_workflow(
+    workflow: dict[str, Any],
+    *,
+    script: VisualScript,
+    anchors: dict[str, VisualAnchor],
+    project_dir: str | Path | None,
+    screen_provider: Callable[[], ScreenFrame],
+    input_controller: Any,
+    stop_event: threading.Event,
+    on_log: Callable[[str], None] | None,
+    dry_run: bool,
+    context: dict[str, Any],
+    workflow_name: str,
+) -> None:
+    node_map = {str(node["id"]): node for node in workflow.get("nodes", []) if "id" in node}
+    if not node_map:
+        return
+    edge_index = _workflow_edge_index(workflow.get("edges", []))
+    current_node_id = _workflow_entry_id(workflow, node_map, workflow.get("edges", []))
+    executed_steps = 0
+    max_steps = max(1000, len(node_map) * 100)
+    while current_node_id:
+        executed_steps += 1
+        if executed_steps > max_steps:
+            raise PlaybackError(
+                f"Playback stopped because workflow '{workflow_name}' appears to be looping."
+            )
+        _raise_if_stopped(stop_event)
+        node = node_map.get(current_node_id)
+        if node is None:
+            raise PlaybackError(f"Workflow node not found: {current_node_id}")
+        node_kind = _workflow_node_kind(node)
+        _emit_workflow_event(
+            context,
+            event_type="enter",
+            workflow_id=workflow.get("id") or workflow_name,
+            workflow_name=workflow_name,
+            node_id=current_node_id,
+            node_kind=node_kind,
+            node_name=str(node.get("name") or current_node_id),
+        )
+        if node_kind == NODE_START:
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                EDGE_NEXT,
+                EDGE_SUCCESS,
+            )
+            continue
+        if node_kind == NODE_END:
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            return
+        if node_kind == NODE_ACTION:
+            try:
+                current_node_id = _execute_action_node(
+                    node,
+                    script=script,
+                    anchors=anchors,
+                    edge_index=edge_index,
+                    project_dir=project_dir,
+                    screen_provider=screen_provider,
+                    input_controller=input_controller,
+                    stop_event=stop_event,
+                    on_log=on_log,
+                    dry_run=dry_run,
+                    context=context,
+                )
+            except Exception:
+                _emit_workflow_event(
+                    context,
+                    event_type="exit",
+                    workflow_id=workflow.get("id") or workflow_name,
+                    workflow_name=workflow_name,
+                    node_id=current_node_id,
+                    node_kind=node_kind,
+                    node_name=str(node.get("name") or current_node_id),
+                    status="error",
+                )
+                raise
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=node["id"],
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            continue
+        if node_kind == NODE_WAIT:
+            wait_ms = int(node.get("wait_ms", node.get("timeout_ms", DEFAULT_TIMEOUT_MS)))
+            _log(on_log, f"{node.get('name') or current_node_id}: wait {wait_ms} ms")
+            if not dry_run:
+                _sleep_ms(wait_ms, stop_event)
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                EDGE_NEXT,
+                EDGE_SUCCESS,
+            )
+            continue
+        if node_kind == NODE_MERGE:
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                EDGE_NEXT,
+                EDGE_SUCCESS,
+            )
+            continue
+        if node_kind == NODE_CONDITION:
+            branch_kind = EDGE_TRUE if _evaluate_condition_node(node, context) else EDGE_FALSE
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status=branch_kind,
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                branch_kind,
+            )
+            continue
+        if node_kind == NODE_LOOP:
+            branch_kind = EDGE_TRUE if _evaluate_condition_node(node, context) else EDGE_DONE
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status=branch_kind,
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                branch_kind,
+                EDGE_FALSE,
+            )
+            continue
+        if node_kind == NODE_SWITCH:
+            branch_kind = _evaluate_switch_node(node, context)
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status=branch_kind,
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                branch_kind,
+                "default",
+                EDGE_FALSE,
+            )
+            continue
+        if node_kind == NODE_IMAGE_CONDITION:
+            branch_kind = _evaluate_image_condition_node(
+                node,
+                anchors=anchors,
+                project_dir=project_dir,
+                screen_provider=screen_provider,
+                stop_event=stop_event,
+                dry_run=dry_run,
+                context=context,
+            )
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status=branch_kind,
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                branch_kind,
+                EDGE_TIMEOUT,
+                EDGE_FALSE,
+            )
+            continue
+        if node_kind == NODE_SET_VARIABLE:
+            _apply_set_variable_node(node, context)
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                EDGE_NEXT,
+                EDGE_SUCCESS,
+            )
+            continue
+        if node_kind == NODE_SUBFLOW:
+            subflow_id = str(node.get("subflow_id") or "")
+            if not subflow_id:
+                raise PlaybackError(f"Subflow node '{current_node_id}' is missing subflow_id.")
+            subflow = context["subflows"].get(subflow_id)
+            if subflow is None:
+                raise PlaybackError(f"Unknown subflow: {subflow_id}")
+            input_mapping = _parse_name_mapping(str(node.get("input_mapping") or ""))
+            output_mapping = _parse_name_mapping(str(node.get("output_mapping") or ""))
+            _apply_subflow_inputs(context, input_mapping)
+            _execute_workflow(
+                dict(subflow.workflow, id=subflow.id),
+                script=script,
+                anchors=anchors,
+                project_dir=project_dir,
+                screen_provider=screen_provider,
+                input_controller=input_controller,
+                stop_event=stop_event,
+                on_log=on_log,
+                dry_run=dry_run,
+                context=context,
+                workflow_name=subflow.name,
+            )
+            _apply_subflow_outputs(context, output_mapping)
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                EDGE_SUCCESS,
+                EDGE_NEXT,
+            )
+            continue
+        raise PlaybackError(f"Unsupported workflow node type: {node_kind}")
+
+
+def _execute_action_node(
+    node: dict[str, Any],
+    *,
+    script: VisualScript,
+    anchors: dict[str, VisualAnchor],
+    edge_index: dict[str, dict[str, list[str]]],
+    project_dir: str | Path | None,
+    screen_provider: Callable[[], ScreenFrame],
+    input_controller: Any,
+    stop_event: threading.Event,
+    on_log: Callable[[str], None] | None,
+    dry_run: bool,
+    context: dict[str, Any],
+) -> str | None:
+    action_index = int(node.get("action_index", -1))
+    if action_index < 0 or action_index >= len(script.actions):
+        raise PlaybackError(f"Workflow action node references invalid index: {action_index}")
+    action = script.actions[action_index]
+    try:
+        _perform_recorded_action(
+            action,
+            action_index=action_index,
+            anchors=anchors,
+            project_dir=project_dir,
+            screen_provider=screen_provider,
+            input_controller=input_controller,
+            stop_event=stop_event,
+            on_log=on_log,
+            dry_run=dry_run,
+            context=context,
+        )
+    except PlaybackTimeoutError as exc:
+        timeout_target = _workflow_timeout_target(node["id"], action, script, edge_index)
+        if timeout_target is None:
+            raise exc
+        _log(on_log, f"{action_index + 1}: timeout, jumping to {timeout_target}.")
+        return timeout_target
+    return _workflow_next_target(edge_index, node["id"], EDGE_SUCCESS, EDGE_NEXT)
+
+
+def _perform_recorded_action(
+    action: RecordedAction,
+    *,
+    action_index: int,
+    anchors: dict[str, VisualAnchor],
+    project_dir: str | Path | None,
+    screen_provider: Callable[[], ScreenFrame],
+    input_controller: Any,
+    stop_event: threading.Event,
+    on_log: Callable[[str], None] | None,
+    dry_run: bool,
+    context: dict[str, Any],
+) -> None:
+    step_number = action_index + 1
+    action_started_at = time.monotonic()
+    if action.delay_ms > 0 and not dry_run and action.type != CLICK_ANCHOR:
+        _sleep_ms(action.delay_ms, stop_event)
+    if action.type == WAIT:
+        if not dry_run:
+            _sleep_ms(action.timeout_ms, stop_event)
+        return
+    if action.type == PRESS_KEY and action.key:
+        _log(on_log, f"{step_number}: press {action.key}")
+        if not dry_run:
+            input_controller.press_key(action.key)
+        return
+    if action.type == HOTKEY and action.keys:
+        _log(on_log, f"{step_number}: hotkey {'+'.join(action.keys)}")
+        if not dry_run:
+            input_controller.hotkey(action.keys)
+        return
+    if action.type == SCROLL:
+        amount = int(action.amount or 0)
+        _log(on_log, f"{step_number}: scroll {amount}")
+        if not dry_run:
+            input_controller.scroll(amount)
+        return
+    if action.type not in {CLICK_ANCHOR, WAIT_IMAGE}:
+        raise PlaybackError(f"Unsupported action type: {action.type}")
+    if action.anchor_id is None or action.anchor_id not in anchors:
+        raise PlaybackError(f"Action {step_number} references a missing anchor.")
+    anchor = anchors[action.anchor_id]
+    if dry_run:
+        frame = screen_provider()
+        match = match_anchor_with_parent(
+            frame.image,
+            anchor,
+            anchors,
+            project_dir=project_dir,
+        )
+        _emit_anchor_event(
+            context,
+            anchor=anchor,
+            action_index=action_index,
+            action_type=action.type,
+            ok=match.found,
+            match=match,
+            frame_origin=frame.origin,
+        )
+        result = {
+            "index": action_index,
+            "type": action.type,
+            "ok": match.found,
+            "confidence": match.confidence,
+            "method": match.method,
+            "click_point": _add_points(match.click_point, frame.origin)
+            if match.click_point is not None
+            else None,
+            "message": match.message,
+        }
+        context["results"].append(result)
+        if not match.found:
+            raise PlaybackTimeoutError(f"Anchor not found during dry run: {anchor.name}")
+        return
+    try:
+        match, frame = _wait_for_anchor(
+            anchor,
+            anchors,
+            action.timeout_ms,
+            action.retry_ms,
+            screen_provider,
+            project_dir,
+            stop_event,
+        )
+    except PlaybackTimeoutError as exc:
+        if action.type == CLICK_ANCHOR and context.get("coordinate_fallback_enabled"):
+            fallback_point = _fallback_point_for_action(action)
+            if fallback_point is not None:
+                _emit_coordinate_fallback_event(
+                    context,
+                    anchor=anchor,
+                    action_index=action_index,
+                    action_type=action.type,
+                    click_point=fallback_point,
+                    message=str(exc),
+                )
+                _log(
+                    on_log,
+                    f"{step_number}: image timeout, coordinate fallback at {fallback_point}",
+                )
+                _click_input_controller(
+                    input_controller,
+                    fallback_point,
+                    action.button or "left",
+                    settle_ms=_click_settle_ms(action.delay_ms, action_started_at),
+                    stop_event=stop_event,
+                )
+                _log(on_log, f"{step_number}: fallback click sent")
+                return
+        _emit_anchor_event(
+            context,
+            anchor=anchor,
+            action_index=action_index,
+            action_type=action.type,
+            ok=False,
+            match=exc.match,
+            frame_origin=exc.frame.origin if exc.frame is not None else (0, 0),
+            message=str(exc),
+        )
+        raise
+    point = _add_points(match.click_point, frame.origin)
+    _emit_anchor_event(
+        context,
+        anchor=anchor,
+        action_index=action_index,
+        action_type=action.type,
+        ok=True,
+        match=match,
+        frame_origin=frame.origin,
+    )
+    _log(on_log, f"{step_number}: found anchor at {point}")
+    if action.type == CLICK_ANCHOR:
+        _log(
+            on_log,
+            f"{step_number}: click {action.button or 'left'} at {point}, "
+            f"settle {action.delay_ms} ms",
+        )
+        _click_input_controller(
+            input_controller,
+            point,
+            action.button or "left",
+            settle_ms=_click_settle_ms(action.delay_ms, action_started_at),
+            stop_event=stop_event,
+        )
+        _log(on_log, f"{step_number}: click sent")
+
+
+def _evaluate_condition_node(node: dict[str, Any], context: dict[str, Any]) -> bool:
+    source_type = str(node.get("source_type") or "parameter")
+    source_name = str(node.get("source_name") or node.get("parameter_id") or "")
+    operator = str(node.get("operator") or "truthy")
+    expected_value = node.get("value")
+    current_value = _condition_source_value(source_type, source_name, context)
+    if operator == "equals":
+        return str(current_value) == str(expected_value)
+    if operator == "not_equals":
+        return str(current_value) != str(expected_value)
+    if operator == "contains":
+        return str(expected_value) in str(current_value) if current_value is not None else False
+    if operator == "not_contains":
+        return str(expected_value) not in str(current_value) if current_value is not None else True
+    if operator == "greater_than":
+        return _compare_numbers(current_value, expected_value, ">")
+    if operator == "less_than":
+        return _compare_numbers(current_value, expected_value, "<")
+    if operator == "greater_or_equal":
+        return _compare_numbers(current_value, expected_value, ">=")
+    if operator == "less_or_equal":
+        return _compare_numbers(current_value, expected_value, "<=")
+    if operator == "falsy":
+        return not bool(current_value)
+    return bool(current_value)
+
+
+def _evaluate_switch_node(node: dict[str, Any], context: dict[str, Any]) -> str:
+    source_type = str(node.get("source_type") or "parameter")
+    source_name = str(node.get("source_name") or "")
+    current_value = str(_condition_source_value(source_type, source_name, context))
+    for index in range(1, 4):
+        case_value = str(node.get(f"case_{index}_value") or "")
+        if case_value and current_value == case_value:
+            return f"case_{index}"
+    return "default"
+
+
+def _evaluate_image_condition_node(
+    node: dict[str, Any],
+    *,
+    anchors: dict[str, VisualAnchor],
+    project_dir: str | Path | None,
+    screen_provider: Callable[[], ScreenFrame],
+    stop_event: threading.Event,
+    dry_run: bool,
+    context: dict[str, Any],
+) -> str:
+    anchor_id = str(node.get("anchor_id") or "")
+    if not anchor_id or anchor_id not in anchors:
+        raise PlaybackError(f"Image condition references a missing anchor: {anchor_id}")
+    anchor = anchors[anchor_id]
+    timeout_ms = int(node.get("timeout_ms", DEFAULT_TIMEOUT_MS))
+    retry_ms = int(node.get("retry_ms", DEFAULT_RETRY_MS))
+    if dry_run:
+        frame = screen_provider()
+        match = match_anchor_with_parent(
+            frame.image,
+            anchor,
+            anchors,
+            project_dir=project_dir,
+        )
+        _emit_anchor_event(
+            context,
+            anchor=anchor,
+            action_index=None,
+            action_type=WAIT_IMAGE,
+            ok=match.found,
+            match=match,
+            frame_origin=frame.origin,
+        )
+        return EDGE_FOUND if match.found else EDGE_NOT_FOUND
+    try:
+        match, frame = _wait_for_anchor(
+            anchor,
+            anchors,
+            timeout_ms,
+            retry_ms,
+            screen_provider,
+            project_dir,
+            stop_event,
+        )
+    except PlaybackTimeoutError as exc:
+        _emit_anchor_event(
+            context,
+            anchor=anchor,
+            action_index=None,
+            action_type=WAIT_IMAGE,
+            ok=False,
+            match=exc.match,
+            frame_origin=exc.frame.origin if exc.frame is not None else (0, 0),
+            message=str(exc),
+        )
+        return EDGE_TIMEOUT
+    _emit_anchor_event(
+        context,
+        anchor=anchor,
+        action_index=None,
+        action_type=WAIT_IMAGE,
+        ok=True,
+        match=match,
+        frame_origin=frame.origin,
+    )
+    return EDGE_FOUND
+
+
+def _apply_set_variable_node(node: dict[str, Any], context: dict[str, Any]) -> None:
+    variable_name = str(node.get("variable_name") or "")
+    if not variable_name:
+        raise PlaybackError("Set-variable node is missing variable_name.")
+    source_type = str(node.get("source_type") or "literal")
+    if source_type == "parameter":
+        value = context["parameters"].get(str(node.get("source_name") or ""))
+    elif source_type == "variable":
+        value = context["variables"].get(str(node.get("source_name") or ""))
+    else:
+        value = node.get("value")
+    context["variables"][variable_name] = value
+
+
+def _condition_source_value(
+    source_type: str,
+    source_name: str,
+    context: dict[str, Any],
+) -> Any:
+    if source_type == "variable":
+        return context["variables"].get(source_name)
+    if source_type == "literal":
+        return source_name
+    return context["parameters"].get(source_name)
+
+
+def _compare_numbers(left: Any, right: Any, operator: str) -> bool:
+    left_number = _float_or_none(left)
+    right_number = _float_or_none(right)
+    if left_number is None or right_number is None:
+        return False
+    if operator == ">":
+        return left_number > right_number
+    if operator == "<":
+        return left_number < right_number
+    if operator == ">=":
+        return left_number >= right_number
+    if operator == "<=":
+        return left_number <= right_number
+    return False
+
+
+def _float_or_none(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_name_mapping(raw_value: str) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for item in raw_value.replace("\n", ",").split(","):
+        if "=" not in item:
+            continue
+        left, right = item.split("=", 1)
+        left = left.strip()
+        right = right.strip()
+        if left and right:
+            mapping[left] = right
+    return mapping
+
+
+def _lookup_context_name(context: dict[str, Any], name: str) -> Any:
+    if name in context["variables"]:
+        return context["variables"][name]
+    if name in context["parameters"]:
+        return context["parameters"][name]
+    return name
+
+
+def _apply_subflow_inputs(context: dict[str, Any], mapping: dict[str, str]) -> None:
+    for local_name, source_name in mapping.items():
+        context["variables"][local_name] = _lookup_context_name(context, source_name)
+
+
+def _apply_subflow_outputs(context: dict[str, Any], mapping: dict[str, str]) -> None:
+    for target_name, local_name in mapping.items():
+        if local_name in context["variables"]:
+            context["variables"][target_name] = context["variables"][local_name]
+
+
+def _workflow_timeout_target(
+    current_node_id: str,
+    action: RecordedAction,
+    script: VisualScript,
+    edge_index: dict[str, dict[str, list[str]]],
+) -> str | None:
+    timeout_targets = edge_index.get(current_node_id, {}).get(EDGE_TIMEOUT, [])
+    if timeout_targets:
+        return timeout_targets[0]
+    policy = _normalize_timeout_policy(action.timeout_policy)
+    if policy == TIMEOUT_STOP:
+        return None
+    if policy == TIMEOUT_RETRY_STEP:
+        target_index = action.timeout_target_index
+        if target_index is None or target_index < 0 or target_index >= len(script.actions):
+            raise PlaybackError("Invalid timeout target step configured for action.")
+        return action_node_id(target_index)
+    return _workflow_next_target(edge_index, current_node_id, EDGE_SUCCESS, EDGE_NEXT)
+
+
+def _workflow_edge_index(edges: list[dict[str, Any]]) -> dict[str, dict[str, list[str]]]:
+    index: dict[str, dict[str, list[str]]] = {}
+    for edge in edges:
+        source = str(edge.get("source") or "")
+        target = str(edge.get("target") or "")
+        kind = str(edge.get("kind") or EDGE_NEXT)
+        if not source or not target:
+            continue
+        index.setdefault(source, {}).setdefault(kind, []).append(target)
+    return index
+
+
+def _workflow_entry_id(
+    workflow: dict[str, Any],
+    node_map: dict[str, dict[str, Any]],
+    edges: list[dict[str, Any]],
+) -> str | None:
+    entry = str(workflow.get("entry") or "")
+    if entry and entry in node_map:
+        return entry
+    for node_id, node in node_map.items():
+        if _workflow_node_kind(node) == NODE_START:
+            return node_id
+    incoming = {str(edge.get("target")) for edge in edges if edge.get("target")}
+    for node_id in node_map:
+        if node_id not in incoming:
+            return node_id
+    return next(iter(node_map), None)
+
+
+def _workflow_node_kind(node: dict[str, Any]) -> str:
+    if "action_index" in node:
+        return NODE_ACTION
+    return str(node.get("node_kind") or NODE_CONDITION)
+
+
+def _workflow_next_target(
+    edge_index: dict[str, dict[str, list[str]]],
+    source_id: str,
+    *preferred_kinds: str,
+) -> str | None:
+    kinds = edge_index.get(source_id, {})
+    for kind in preferred_kinds:
+        targets = kinds.get(kind)
+        if targets:
+            return targets[0]
+    for targets in kinds.values():
+        if targets:
+            return targets[0]
+    return None
+
+
+def _resolve_runtime_parameters(
+    parameters: list[RuntimeParameter],
+    runtime_values: dict[str, Any] | None,
+) -> dict[str, Any]:
+    values = dict(runtime_values or {})
+    resolved = {}
+    for parameter in parameters:
+        raw_value = values.get(parameter.id, parameter.default)
+        resolved[parameter.id] = _coerce_runtime_value(parameter.type, raw_value, parameter.default)
+    for key, value in values.items():
+        if key not in resolved:
+            resolved[key] = value
+    return resolved
+
+
+def _emit_anchor_event(
+    context: dict[str, Any],
+    *,
+    anchor: VisualAnchor,
+    action_index: int | None,
+    action_type: str,
+    ok: bool,
+    match: MatchResult | None,
+    frame_origin: tuple[int, int],
+    message: str = "",
+) -> None:
+    bbox = None
+    click_point = None
+    if match is not None:
+        bbox = _offset_bbox(match.bbox, frame_origin)
+        click_point = _add_points(match.click_point, frame_origin)
+    event = {
+        "kind": "anchor_match",
+        "ok": ok,
+        "action_index": action_index,
+        "action_type": action_type,
+        "anchor_id": anchor.id,
+        "anchor_name": anchor.name,
+        "bbox": bbox,
+        "click_point": click_point,
+        "confidence": match.confidence if match is not None else 0.0,
+        "method": match.method if match is not None else anchor.match_method,
+        "message": message or (match.message if match is not None else ""),
+    }
+    artifacts: _ExecutionArtifacts | None = context.get("artifacts")
+    if artifacts is not None:
+        artifacts.add_event(event)
+    callback = context.get("on_event")
+    if callback is not None:
+        callback(event)
+
+
+def _emit_workflow_event(
+    context: dict[str, Any],
+    *,
+    event_type: str,
+    workflow_id: str,
+    workflow_name: str,
+    node_id: str,
+    node_kind: str,
+    node_name: str,
+    status: str = "",
+) -> None:
+    event = {
+        "kind": "workflow_node",
+        "event": event_type,
+        "workflow_id": workflow_id,
+        "workflow_name": workflow_name,
+        "node_id": node_id,
+        "node_kind": node_kind,
+        "node_name": node_name,
+        "status": status,
+    }
+    artifacts: _ExecutionArtifacts | None = context.get("artifacts")
+    if artifacts is not None:
+        artifacts.add_event(event)
+    callback = context.get("on_event")
+    if callback is not None:
+        callback(event)
+
+
+def _validate_workflow_structure(
+    workflow: dict[str, Any],
+    *,
+    workflow_name: str,
+    actions: list[RecordedAction],
+    anchors: list[VisualAnchor],
+    parameter_ids: set[str],
+    variable_ids: set[str],
+    known_subflows: set[str],
+) -> list[str]:
+    issues: list[str] = []
+    node_map = {str(node.get("id")): node for node in workflow.get("nodes", []) if node.get("id")}
+    if not node_map:
+        return issues
+    entry = _workflow_entry_id(workflow, node_map, workflow.get("edges", []))
+    if not entry or entry not in node_map:
+        issues.append(f"Workflow '{workflow_name}' is missing a valid entry node.")
+    start_nodes = [
+        node_id for node_id, node in node_map.items() if _workflow_node_kind(node) == NODE_START
+    ]
+    if len(start_nodes) != 1:
+        issues.append(f"Workflow '{workflow_name}' must contain exactly one start node.")
+
+    anchor_ids = {anchor.id for anchor in anchors}
+    incoming: dict[str, int] = {node_id: 0 for node_id in node_map}
+    outgoing: dict[str, int] = {node_id: 0 for node_id in node_map}
+    edge_index = _workflow_edge_index(workflow.get("edges", []))
+    for edge in workflow.get("edges", []):
+        source = str(edge.get("source") or "")
+        target = str(edge.get("target") or "")
+        if source not in node_map:
+            issues.append(f"Workflow '{workflow_name}' has an edge from unknown node '{source}'.")
+            continue
+        if target not in node_map:
+            issues.append(f"Workflow '{workflow_name}' has an edge to unknown node '{target}'.")
+            continue
+        outgoing[source] += 1
+        incoming[target] += 1
+
+    for node_id, node in node_map.items():
+        node_kind = _workflow_node_kind(node)
+        if node_kind == NODE_ACTION:
+            action_index = int(node.get("action_index", -1))
+            if action_index < 0 or action_index >= len(actions):
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' action node '{node_id}' references invalid action "
+                    f"{action_index}."
+                )
+                continue
+            action = actions[action_index]
+            if action.anchor_id and action.anchor_id not in anchor_ids:
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' action node '{node_id}' references missing anchor "
+                    f"'{action.anchor_id}'."
+                )
+        elif node_kind == NODE_IMAGE_CONDITION:
+            anchor_id = str(node.get("anchor_id") or "")
+            if not anchor_id or anchor_id not in anchor_ids:
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' image-condition node '{node_id}' references missing "
+                    "anchor."
+                )
+        elif node_kind in {NODE_CONDITION, NODE_LOOP, NODE_SWITCH}:
+            source_name = str(node.get("source_name") or "")
+            source_type = str(node.get("source_type") or "parameter")
+            if source_type == "parameter" and source_name and source_name not in parameter_ids:
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' condition node '{node_id}' references unknown parameter "
+                    f"'{source_name}'."
+                )
+            if source_type == "variable" and source_name and source_name not in variable_ids:
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' condition node '{node_id}' references unknown variable "
+                    f"'{source_name}'."
+                )
+        elif node_kind == NODE_SUBFLOW:
+            subflow_id = str(node.get("subflow_id") or "")
+            if not subflow_id or subflow_id not in known_subflows:
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' subflow node '{node_id}' references unknown subflow."
+                )
+        elif node_kind == NODE_SET_VARIABLE:
+            variable_name = str(node.get("variable_name") or "")
+            if not variable_name:
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' set-variable node '{node_id}' is missing variable_name."
+                )
+        elif node_kind not in {
+            NODE_START,
+            NODE_END,
+            NODE_WAIT,
+            NODE_MERGE,
+            NODE_SWITCH,
+        }:
+            issues.append(
+                f"Workflow '{workflow_name}' contains unsupported node type '{node_kind}'."
+            )
+
+        if node_kind != NODE_END and outgoing.get(node_id, 0) == 0:
+            issues.append(f"Workflow '{workflow_name}' node '{node_id}' has no outgoing edge.")
+        if node_kind != NODE_START and incoming.get(node_id, 0) == 0:
+            issues.append(f"Workflow '{workflow_name}' node '{node_id}' is unreachable.")
+
+        if node_kind == NODE_CONDITION:
+            if not edge_index.get(node_id, {}).get(EDGE_TRUE):
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' condition node '{node_id}' is missing a true branch."
+                )
+            if not edge_index.get(node_id, {}).get(EDGE_FALSE):
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' condition node '{node_id}' is missing a false branch."
+                )
+        if node_kind == NODE_LOOP:
+            if not edge_index.get(node_id, {}).get(EDGE_TRUE):
+                issues.append(
+                    f"Workflow '{workflow_name}' loop node '{node_id}' is missing a body branch."
+                )
+            if not edge_index.get(node_id, {}).get(EDGE_DONE):
+                issues.append(
+                    f"Workflow '{workflow_name}' loop node '{node_id}' is missing a done branch."
+                )
+        if node_kind == NODE_SWITCH:
+            has_case = any(
+                edge_index.get(node_id, {}).get(f"case_{index}") for index in range(1, 4)
+            )
+            if not has_case:
+                issues.append(
+                    f"Workflow '{workflow_name}' switch node '{node_id}' is missing case branches."
+                )
+            if not edge_index.get(node_id, {}).get("default"):
+                issues.append(
+                    f"Workflow '{workflow_name}' switch node '{node_id}' is missing default branch."
+                )
+    return issues
+
+
+class _DryRunInputController:
+    def press_key(self, key: str) -> None:
+        return None
+
+    def hotkey(self, keys: list[str]) -> None:
+        return None
+
+    def click(self, point: tuple[int, int], button: str = "left") -> None:
+        return None
+
+    def scroll(self, amount: int) -> None:
+        return None
+
+
+class InputController:
+    def __init__(self) -> None:
+        try:
+            from pynput import keyboard, mouse
+        except ImportError as exc:
+            raise OptionalDependencyError("pynput is required for local playback.") from exc
+        self._keyboard_module = keyboard
+        self._mouse_module = mouse
+        self._keyboard = keyboard.Controller()
+        self._mouse = mouse.Controller()
+
+    def press_key(self, key: str) -> None:
+        resolved = self._resolve_key(key)
+        self._keyboard.press(resolved)
+        self._keyboard.release(resolved)
+
+    def hotkey(self, keys: list[str]) -> None:
+        resolved = [self._resolve_key(key) for key in keys]
+        for key in resolved:
+            self._keyboard.press(key)
+        for key in reversed(resolved):
+            self._keyboard.release(key)
+
+    def click(self, point: tuple[int, int], button: str = "left") -> None:
+        self.move_to(point)
+        self.click_current(button)
+
+    def move_to(self, point: tuple[int, int]) -> None:
+        self._mouse.position = point
+
+    def click_current(self, button: str = "left") -> None:
+        resolved = self._resolve_button(button)
+        self._mouse.press(resolved)
+        time.sleep(0.08)
+        self._mouse.release(resolved)
+        time.sleep(0.03)
+
+    def scroll(self, amount: int) -> None:
+        self._mouse.scroll(0, amount)
+
+    def _resolve_key(self, raw_value: str) -> Any:
+        value = raw_value.lower()
+        if len(raw_value) == 1:
+            return raw_value
+        return getattr(self._keyboard_module.Key, value, raw_value)
+
+    def _resolve_button(self, raw_value: str) -> Any:
+        return getattr(self._mouse_module.Button, raw_value.lower(), self._mouse_module.Button.left)
+
+
+def _click_input_controller(
+    input_controller: Any,
+    point: tuple[int, int] | None,
+    button: str,
+    *,
+    settle_ms: int,
+    stop_event: threading.Event,
+) -> None:
+    if point is None:
+        raise PlaybackError("Click target point is missing.")
+    move_to = getattr(input_controller, "move_to", None)
+    click_current = getattr(input_controller, "click_current", None)
+    if callable(move_to) and callable(click_current):
+        move_to(point)
+        if settle_ms > 0:
+            _sleep_ms(settle_ms, stop_event)
+        else:
+            _sleep_ms(120, stop_event)
+        click_current(button)
+        return
+    input_controller.click(point, button)
+
+
+def _click_settle_ms(delay_ms: int, action_started_at: float) -> int:
+    elapsed_ms = round((time.monotonic() - action_started_at) * 1000)
+    remaining_ms = max(0, int(delay_ms) - elapsed_ms)
+    if remaining_ms > 0:
+        return remaining_ms
+    return 100
+
+
+def _fallback_point_for_action(action: RecordedAction) -> tuple[int, int] | None:
+    if action.fallback_window_ratio is not None:
+        window = find_window_for_action(action)
+        if window is not None:
+            left, top, right, bottom = window.rect
+            ratio_x, ratio_y = action.fallback_window_ratio
+            return (
+                round(left + max(1, right - left) * ratio_x),
+                round(top + max(1, bottom - top) * ratio_y),
+            )
+    return action.fallback_screen_point
+
+
+def _emit_coordinate_fallback_event(
+    context: dict[str, Any],
+    *,
+    anchor: VisualAnchor,
+    action_index: int | None,
+    action_type: str,
+    click_point: tuple[int, int],
+    message: str,
+) -> None:
+    event = {
+        "kind": "anchor_match",
+        "ok": True,
+        "fallback": True,
+        "action_index": action_index,
+        "action_type": action_type,
+        "anchor_id": anchor.id,
+        "anchor_name": anchor.name,
+        "confidence": 0.0,
+        "bbox": None,
+        "click_point": click_point,
+        "method": "coordinate_fallback",
+        "message": message,
+    }
+    context["artifacts"].add_event(event)
+    on_event = context.get("on_event")
+    if on_event is not None:
+        on_event(event)
+
+
+class RecorderSession:
+    def __init__(
+        self,
+        project_dir: str | Path,
+        *,
+        crop_size: int = DEFAULT_CROP_SIZE,
+        on_change: Callable[[VisualScript], None] | None = None,
+        on_log: Callable[[str], None] | None = None,
+        emergency_stop_key: str | None = None,
+        emergency_stop_combo: set[str] | None = None,
+        on_stop_requested: Callable[[], None] | None = None,
+        ignored_regions: Callable[[], list[tuple[int, int, int, int]]] | None = None,
+    ) -> None:
+        self.project_dir = Path(project_dir)
+        self.anchor_dir = self.project_dir / "anchors"
+        self.crop_size = crop_size
+        self.on_change = on_change
+        self.on_log = on_log
+        self.emergency_stop_key = emergency_stop_key.lower() if emergency_stop_key else None
+        self.emergency_stop_combo = emergency_stop_combo or set()
+        self.on_stop_requested = on_stop_requested
+        self.ignored_regions = ignored_regions
+        self.script = VisualScript()
+        self._mouse_listener: Any | None = None
+        self._keyboard_listener: Any | None = None
+        self._polling_stop = threading.Event()
+        self._polling_thread: threading.Thread | None = None
+        self._low_level_hook_thread: threading.Thread | None = None
+        self._low_level_hook_thread_id: int | None = None
+        self._low_level_hook_handle: int | None = None
+        self._low_level_hook_proc: Any | None = None
+        self._raw_input_thread: threading.Thread | None = None
+        self._raw_input_thread_id: int | None = None
+        self._raw_input_window: int | None = None
+        self._raw_input_wnd_proc: Any | None = None
+        self._capture_queue: queue.Queue[tuple[int, int, str, str] | None] = queue.Queue()
+        self._capture_worker: threading.Thread | None = None
+        self._started_at = 0.0
+        self._last_action_at = 0.0
+        self._last_click_at = 0.0
+        self._last_click_point: tuple[int, int] | None = None
+        self._pressed_keys: set[str] = set()
+        self._pending_parent_anchor: VisualAnchor | None = None
+        self._lock = threading.Lock()
+
+    def start(self) -> None:
+        try:
+            from pynput import keyboard, mouse
+        except ImportError as exc:
+            raise OptionalDependencyError("pynput is required for recording input.") from exc
+        self.project_dir.mkdir(parents=True, exist_ok=True)
+        self.anchor_dir.mkdir(parents=True, exist_ok=True)
+        self._started_at = time.monotonic()
+        self._last_action_at = self._started_at
+        self._polling_stop.clear()
+        self._capture_queue = queue.Queue()
+        self._pending_parent_anchor = None
+        self._capture_worker = threading.Thread(
+            target=self._process_capture_queue,
+            name="visual-recorder-capture-worker",
+            daemon=True,
+        )
+        self._capture_worker.start()
+        self._mouse_listener = mouse.Listener(on_click=self._on_click, on_scroll=self._on_scroll)
+        self._keyboard_listener = keyboard.Listener(
+            on_press=self._on_key_press,
+            on_release=self._on_key_release,
+        )
+        self._mouse_listener.start()
+        self._keyboard_listener.start()
+        self._log_windows_privilege_state()
+        self._start_raw_input_backend()
+        self._start_low_level_mouse_hook_backend()
+        self._start_polling_mouse_backend()
+        _log(self.on_log, "Recording started.")
+
+    def stop(self) -> VisualScript:
+        self._polling_stop.set()
+        self._stop_raw_input_backend()
+        self._stop_low_level_mouse_hook_backend()
+        for listener in (self._mouse_listener, self._keyboard_listener):
+            if listener is not None:
+                listener.stop()
+        if self._polling_thread is not None:
+            self._polling_thread.join(timeout=1.0)
+        self._capture_queue.put(None)
+        if self._capture_worker is not None:
+            self._capture_worker.join(timeout=5.0)
+        self._mouse_listener = None
+        self._keyboard_listener = None
+        self._polling_thread = None
+        self._low_level_hook_thread = None
+        self._low_level_hook_handle = None
+        self._low_level_hook_proc = None
+        self._raw_input_thread = None
+        self._raw_input_window = None
+        self._raw_input_wnd_proc = None
+        self._capture_worker = None
+        self._discard_pending_parent_anchor()
+        _log(self.on_log, "Recording stopped.")
+        return self.script
+
+    def _on_click(self, x: int, y: int, button: Any, pressed: bool) -> None:
+        if not pressed:
+            return
+        button_name = getattr(button, "name", button)
+        self._capture_mouse_click(int(x), int(y), str(button_name), source="hook")
+
+    def _capture_mouse_click(self, x: int, y: int, button: str, *, source: str) -> None:
+        _log(self.on_log, f"Raw click ({source}): ({x}, {y}), button={button}")
+        if self._is_ignored_point(int(x), int(y)):
+            _log(
+                self.on_log,
+                f"Ignored click inside recorder control window: ({x}, {y}).",
+            )
+            return
+        if self._is_duplicate_click(x, y):
+            return
+        self._capture_queue.put((x, y, button, source))
+
+    def _is_duplicate_click(self, x: int, y: int) -> bool:
+        now = time.monotonic()
+        last_point = self._last_click_point
+        if (
+            last_point is not None
+            and now - self._last_click_at < 0.18
+            and abs(last_point[0] - x) <= 3
+            and abs(last_point[1] - y) <= 3
+        ):
+            return True
+        self._last_click_at = now
+        self._last_click_point = (x, y)
+        return False
+
+    def _start_polling_mouse_backend(self) -> None:
+        if sys.platform != "win32":
+            _log(self.on_log, "Polling mouse backend skipped: non-Windows platform.")
+            return
+        self._polling_thread = threading.Thread(
+            target=self._poll_mouse_buttons,
+            name="visual-recorder-mouse-poll",
+            daemon=True,
+        )
+        self._polling_thread.start()
+        _log(self.on_log, "Windows polling mouse backend started.")
+
+    def _log_windows_privilege_state(self) -> None:
+        if sys.platform != "win32":
+            return
+        import ctypes
+
+        try:
+            is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:  # noqa: BLE001 - best-effort diagnostic only.
+            is_admin = False
+        _log(self.on_log, f"Windows admin privilege: {is_admin}.")
+
+    def _start_raw_input_backend(self) -> None:
+        if sys.platform != "win32":
+            return
+        self._raw_input_thread = threading.Thread(
+            target=self._run_raw_input_backend_safely,
+            name="visual-recorder-raw-input",
+            daemon=True,
+        )
+        self._raw_input_thread.start()
+
+    def _stop_raw_input_backend(self) -> None:
+        if sys.platform != "win32" or self._raw_input_thread_id is None:
+            return
+        import ctypes
+
+        ctypes.windll.user32.PostThreadMessageW(self._raw_input_thread_id, 0x0012, 0, 0)
+
+    def _run_raw_input_backend_safely(self) -> None:
+        try:
+            self._run_raw_input_backend()
+        except Exception as exc:  # noqa: BLE001 - backend diagnostics must reach the UI log.
+            _log(self.on_log, f"Windows Raw Input backend crashed: {exc}")
+
+    def _run_raw_input_backend(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        wm_input = 0x00FF
+        rid_input = 0x10000003
+        ridev_inputsink = 0x00000100
+        rim_type_mouse = 0
+        ri_mouse_left_button_down = 0x0001
+        ri_mouse_right_button_down = 0x0004
+        ri_mouse_middle_button_down = 0x0010
+        hwnd_message = wintypes.HWND(-3)
+        lresult = ctypes.c_ssize_t
+        handle = wintypes.HANDLE
+
+        class RawInputDevice(ctypes.Structure):
+            _fields_ = [
+                ("usUsagePage", wintypes.USHORT),
+                ("usUsage", wintypes.USHORT),
+                ("dwFlags", wintypes.DWORD),
+                ("hwndTarget", wintypes.HWND),
+            ]
+
+        class RawInputHeader(ctypes.Structure):
+            _fields_ = [
+                ("dwType", wintypes.DWORD),
+                ("dwSize", wintypes.DWORD),
+                ("hDevice", wintypes.HANDLE),
+                ("wParam", wintypes.WPARAM),
+            ]
+
+        class RawMouseButtons(ctypes.Structure):
+            _fields_ = [
+                ("usButtonFlags", wintypes.USHORT),
+                ("usButtonData", wintypes.USHORT),
+            ]
+
+        class RawMouseButtonUnion(ctypes.Union):
+            _fields_ = [
+                ("ulButtons", wintypes.ULONG),
+                ("buttons", RawMouseButtons),
+            ]
+
+        class RawMouse(ctypes.Structure):
+            _anonymous_ = ("button_union",)
+            _fields_ = [
+                ("usFlags", wintypes.USHORT),
+                ("button_union", RawMouseButtonUnion),
+                ("ulRawButtons", wintypes.ULONG),
+                ("lLastX", wintypes.LONG),
+                ("lLastY", wintypes.LONG),
+                ("ulExtraInformation", wintypes.ULONG),
+            ]
+
+        class RawInputData(ctypes.Union):
+            _fields_ = [("mouse", RawMouse)]
+
+        class RawInput(ctypes.Structure):
+            _fields_ = [("header", RawInputHeader), ("data", RawInputData)]
+
+        class Point(ctypes.Structure):
+            _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+        wnd_proc_type = ctypes.WINFUNCTYPE(
+            lresult,
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        )
+
+        class WindowClass(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.UINT),
+                ("style", wintypes.UINT),
+                ("lpfnWndProc", wnd_proc_type),
+                ("cbClsExtra", ctypes.c_int),
+                ("cbWndExtra", ctypes.c_int),
+                ("hInstance", wintypes.HINSTANCE),
+                ("hIcon", handle),
+                ("hCursor", handle),
+                ("hbrBackground", handle),
+                ("lpszMenuName", wintypes.LPCWSTR),
+                ("lpszClassName", wintypes.LPCWSTR),
+                ("hIconSm", handle),
+            ]
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32.DefWindowProcW.restype = lresult
+        user32.CreateWindowExW.argtypes = [
+            wintypes.DWORD,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.HWND,
+            handle,
+            wintypes.HINSTANCE,
+            wintypes.LPVOID,
+        ]
+        user32.CreateWindowExW.restype = wintypes.HWND
+        user32.GetRawInputData.argtypes = [
+            handle,
+            wintypes.UINT,
+            wintypes.LPVOID,
+            ctypes.POINTER(wintypes.UINT),
+            wintypes.UINT,
+        ]
+        kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+        hinstance = kernel32.GetModuleHandleW(None)
+        self._raw_input_thread_id = kernel32.GetCurrentThreadId()
+
+        def get_cursor_position() -> tuple[int, int]:
+            point = Point()
+            user32.GetCursorPos(ctypes.byref(point))
+            return (int(point.x), int(point.y))
+
+        def handle_raw_input(lparam: int) -> None:
+            size = wintypes.UINT(0)
+            header_size = ctypes.sizeof(RawInputHeader)
+            user32.GetRawInputData(lparam, rid_input, None, ctypes.byref(size), header_size)
+            if size.value == 0:
+                return
+            buffer = ctypes.create_string_buffer(size.value)
+            read = user32.GetRawInputData(
+                lparam,
+                rid_input,
+                buffer,
+                ctypes.byref(size),
+                header_size,
+            )
+            if read != size.value:
+                return
+            raw_input = ctypes.cast(buffer, ctypes.POINTER(RawInput)).contents
+            if raw_input.header.dwType != rim_type_mouse:
+                return
+            button_flags = int(raw_input.data.mouse.buttons.usButtonFlags)
+            event_to_button = {
+                ri_mouse_left_button_down: "left",
+                ri_mouse_right_button_down: "right",
+                ri_mouse_middle_button_down: "middle",
+            }
+            for flag, button in event_to_button.items():
+                if button_flags & flag:
+                    x, y = get_cursor_position()
+                    self._capture_mouse_click(x, y, button, source="rawinput")
+
+        def wnd_proc(hwnd: int, message: int, wparam: int, lparam: int) -> int:
+            if message == wm_input:
+                handle_raw_input(lparam)
+            return user32.DefWindowProcW(hwnd, message, wparam, lparam)
+
+        class_name = f"War3ToolRawInput{uuid.uuid4().hex}"
+        self._raw_input_wnd_proc = wnd_proc_type(wnd_proc)
+        window_class = WindowClass(
+            ctypes.sizeof(WindowClass),
+            0,
+            self._raw_input_wnd_proc,
+            0,
+            0,
+            hinstance,
+            None,
+            None,
+            None,
+            None,
+            class_name,
+            None,
+        )
+        if not user32.RegisterClassExW(ctypes.byref(window_class)):
+            _log(
+                self.on_log,
+                f"Windows Raw Input backend failed to register window class: "
+                f"{ctypes.get_last_error()}",
+            )
+            return
+        hwnd = user32.CreateWindowExW(
+            0,
+            class_name,
+            class_name,
+            0,
+            0,
+            0,
+            0,
+            0,
+            hwnd_message,
+            None,
+            hinstance,
+            None,
+        )
+        if not hwnd:
+            _log(
+                self.on_log,
+                f"Windows Raw Input backend failed to create window: {ctypes.get_last_error()}",
+            )
+            return
+        self._raw_input_window = int(hwnd)
+        device = RawInputDevice(0x01, 0x02, ridev_inputsink, hwnd)
+        if not user32.RegisterRawInputDevices(
+            ctypes.byref(device),
+            1,
+            ctypes.sizeof(RawInputDevice),
+        ):
+            _log(
+                self.on_log,
+                f"Windows Raw Input backend failed to register mouse device: "
+                f"{ctypes.get_last_error()}",
+            )
+            user32.DestroyWindow(hwnd)
+            return
+        _log(self.on_log, "Windows Raw Input mouse backend started.")
+
+        message = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(message))
+            user32.DispatchMessageW(ctypes.byref(message))
+        user32.DestroyWindow(hwnd)
+
+    def _start_low_level_mouse_hook_backend(self) -> None:
+        if sys.platform != "win32":
+            return
+        self._low_level_hook_thread = threading.Thread(
+            target=self._run_low_level_mouse_hook_safely,
+            name="visual-recorder-ll-mouse-hook",
+            daemon=True,
+        )
+        self._low_level_hook_thread.start()
+
+    def _stop_low_level_mouse_hook_backend(self) -> None:
+        if sys.platform != "win32":
+            return
+        if self._low_level_hook_thread_id is None:
+            return
+        import ctypes
+
+        ctypes.windll.user32.PostThreadMessageW(self._low_level_hook_thread_id, 0x0012, 0, 0)
+
+    def _run_low_level_mouse_hook_safely(self) -> None:
+        try:
+            self._run_low_level_mouse_hook()
+        except Exception as exc:  # noqa: BLE001 - backend diagnostics must reach the UI log.
+            _log(self.on_log, f"Windows low-level mouse hook crashed: {exc}")
+
+    def _run_low_level_mouse_hook(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        wh_mouse_ll = 14
+        wm_lbuttondown = 0x0201
+        wm_rbuttondown = 0x0204
+        wm_mbuttondown = 0x0207
+        lresult = ctypes.c_ssize_t
+
+        class Point(ctypes.Structure):
+            _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+        class MouseHookStruct(ctypes.Structure):
+            _fields_ = [
+                ("pt", Point),
+                ("mouseData", wintypes.DWORD),
+                ("flags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+            ]
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+        self._low_level_hook_thread_id = kernel32.GetCurrentThreadId()
+        hook_proc_type = ctypes.WINFUNCTYPE(
+            lresult,
+            ctypes.c_int,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        )
+        user32.SetWindowsHookExW.argtypes = [
+            ctypes.c_int,
+            hook_proc_type,
+            wintypes.HINSTANCE,
+            wintypes.DWORD,
+        ]
+        user32.SetWindowsHookExW.restype = wintypes.HANDLE
+        user32.CallNextHookEx.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        ]
+        user32.CallNextHookEx.restype = lresult
+
+        def hook_proc(code: int, wparam: int, lparam: int) -> int:
+            if code >= 0:
+                event_to_button = {
+                    wm_lbuttondown: "left",
+                    wm_rbuttondown: "right",
+                    wm_mbuttondown: "middle",
+                }
+                button = event_to_button.get(int(wparam))
+                if button is not None:
+                    info = ctypes.cast(lparam, ctypes.POINTER(MouseHookStruct)).contents
+                    self._capture_mouse_click(
+                        int(info.pt.x),
+                        int(info.pt.y),
+                        button,
+                        source="llhook",
+                    )
+            return user32.CallNextHookEx(self._low_level_hook_handle, code, wparam, lparam)
+
+        self._low_level_hook_proc = hook_proc_type(hook_proc)
+        self._low_level_hook_handle = user32.SetWindowsHookExW(
+            wh_mouse_ll,
+            self._low_level_hook_proc,
+            kernel32.GetModuleHandleW(None),
+            0,
+        )
+        if not self._low_level_hook_handle:
+            _log(
+                self.on_log,
+                f"Windows low-level mouse hook failed to start: {ctypes.get_last_error()}",
+            )
+            return
+        _log(self.on_log, "Windows low-level mouse hook started.")
+
+        message = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(message))
+            user32.DispatchMessageW(ctypes.byref(message))
+        user32.UnhookWindowsHookEx(self._low_level_hook_handle)
+
+    def _poll_mouse_buttons(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        class Point(ctypes.Structure):
+            _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+        user32 = ctypes.windll.user32
+        buttons = {
+            "left": 0x01,
+            "right": 0x02,
+            "middle": 0x04,
+        }
+        previous = {name: False for name in buttons}
+        while not self._polling_stop.is_set():
+            point = Point()
+            user32.GetCursorPos(ctypes.byref(point))
+            for name, virtual_key in buttons.items():
+                is_down = bool(user32.GetAsyncKeyState(virtual_key) & 0x8000)
+                if is_down and not previous[name]:
+                    self._capture_mouse_click(point.x, point.y, name, source="poll")
+                previous[name] = is_down
+            time.sleep(0.01)
+
+    def capture_current_cursor(self, button: str = "left") -> None:
+        try:
+            from pynput import mouse
+        except ImportError as exc:
+            raise OptionalDependencyError("pynput is required for cursor capture.") from exc
+        x, y = mouse.Controller().position
+        _log(self.on_log, f"Hotkey capture at cursor: ({int(x)}, {int(y)}).")
+        self._capture_queue.put((int(x), int(y), button, "hotkey"))
+
+    def capture_parent_anchor_at_cursor(self) -> None:
+        try:
+            from pynput import mouse
+        except ImportError as exc:
+            raise OptionalDependencyError("pynput is required for parent anchor capture.") from exc
+        x, y = mouse.Controller().position
+        if self._is_ignored_point(int(x), int(y)):
+            _log(
+                self.on_log,
+                f"Ignored parent anchor capture inside recorder control window: ({x}, {y}).",
+            )
+            return
+        try:
+            window_info = foreground_window_info()
+            if window_info is not None and _point_in_window((int(x), int(y)), window_info):
+                screen = capture_window(window_info)
+            else:
+                window_info = None
+                screen = capture_screen()
+            relative_point = (int(x) - screen.origin[0], int(y) - screen.origin[1])
+            anchor = create_anchor_from_screenshot(
+                screen.image,
+                relative_point,
+                self.anchor_dir,
+                crop_size=self.crop_size * 2,
+                name=f"parent_{len(self.script.anchors) + 1}",
+                window_info=window_info,
+            )
+            anchor.image_path = f"anchors/{anchor.image_path}"
+            with self._lock:
+                self._discard_pending_parent_anchor_locked()
+                self._pending_parent_anchor = anchor
+            _log(
+                self.on_log,
+                f"Captured parent anchor by Ctrl at ({int(x)}, {int(y)}); "
+                "it will apply to the next click.",
+            )
+        except Exception as exc:  # noqa: BLE001 - recorders must not crash keyboard hooks.
+            _log(self.on_log, f"Parent anchor capture failed: {exc}")
+
+    def _discard_pending_parent_anchor(self) -> None:
+        with self._lock:
+            self._discard_pending_parent_anchor_locked()
+
+    def _discard_pending_parent_anchor_locked(self) -> None:
+        anchor = self._pending_parent_anchor
+        self._pending_parent_anchor = None
+        if anchor is None:
+            return
+        try:
+            resolve_anchor_image_path(anchor, self.project_dir).unlink(missing_ok=True)
+        except OSError:
+            return
+
+    def _process_capture_queue(self) -> None:
+        while True:
+            item = self._capture_queue.get()
+            if item is None:
+                self._capture_queue.task_done()
+                return
+            x, y, button, source = item
+            self.capture_click_at(x, y, button, source=source)
+            self._capture_queue.task_done()
+
+    def capture_click_at(
+        self,
+        x: int,
+        y: int,
+        button: str = "left",
+        *,
+        source: str = "manual",
+    ) -> None:
+        if self._is_ignored_point(x, y):
+            _log(self.on_log, f"Ignored capture inside recorder control window: ({x}, {y}).")
+            return
+        try:
+            window_info = foreground_window_info()
+            if window_info is not None and _point_in_window((x, y), window_info):
+                screen = capture_window(window_info)
+            else:
+                window_info = None
+                screen = capture_screen()
+            relative_point = (x - screen.origin[0], y - screen.origin[1])
+            parent_anchor = self._pending_parent_anchor
+            parent_anchor_id = parent_anchor.id if parent_anchor is not None else None
+            if parent_anchor is not None and not _anchor_window_matches(parent_anchor, window_info):
+                _log(
+                    self.on_log,
+                    "Discarded pending parent anchor because the active window changed.",
+                )
+                self._discard_pending_parent_anchor()
+                parent_anchor_id = None
+            anchor = create_anchor_from_screenshot(
+                screen.image,
+                relative_point,
+                self.anchor_dir,
+                crop_size=self.crop_size,
+                name=f"click_{len(self.script.anchors) + 1}",
+                parent_anchor_id=parent_anchor_id,
+                window_info=window_info,
+            )
+            anchor.image_path = f"anchors/{anchor.image_path}"
+            action = RecordedAction(
+                type=CLICK_ANCHOR,
+                anchor_id=anchor.id,
+                button=button,
+                delay_ms=self._elapsed_since_last_action(),
+                fallback_screen_point=(int(x), int(y)),
+                fallback_window_ratio=_window_click_ratio((int(x), int(y)), window_info)
+                if window_info is not None
+                else None,
+                fallback_window_title=window_info.title if window_info is not None else "",
+                fallback_window_class=window_info.class_name if window_info is not None else "",
+                fallback_window_process=window_info.process_name if window_info is not None else "",
+            )
+            with self._lock:
+                if parent_anchor_id is not None and self._pending_parent_anchor is not None:
+                    self.script.anchors.append(self._pending_parent_anchor)
+                    self._pending_parent_anchor = None
+                self.script.anchors.append(anchor)
+                self.script.actions.append(action)
+            parent_note = " with parent anchor" if anchor.parent_anchor_id else ""
+            window_note = f" in {anchor.window_process}" if anchor.window_process else ""
+            _log(
+                self.on_log,
+                f"Captured anchor ({source}): {anchor.name} at ({x}, {y})"
+                f"{parent_note}{window_note}",
+            )
+            self._emit_change()
+        except Exception as exc:  # noqa: BLE001 - recorders must not crash input hooks.
+            _log(self.on_log, f"Click capture failed: {exc}")
+
+    def _on_key_press(self, key: Any) -> None:
+        value = _key_to_string(key)
+        normalized = _normalize_key_name(value)
+        self._pressed_keys.add(normalized)
+        if self._should_stop_for_key(normalized):
+            _log(self.on_log, "Emergency stop key/combo pressed.")
+            if self.on_stop_requested is not None:
+                self.on_stop_requested()
+            return
+        if normalized == "ctrl":
+            self.capture_parent_anchor_at_cursor()
+            return
+        if normalized in self.emergency_stop_combo:
+            return
+        with self._lock:
+            self.script.actions.append(
+                RecordedAction(
+                    type=PRESS_KEY,
+                    key=value,
+                    delay_ms=self._elapsed_since_last_action(),
+                )
+            )
+        _log(self.on_log, f"Captured key: {value}")
+        self._emit_change()
+
+    def _on_key_release(self, key: Any) -> None:
+        self._pressed_keys.discard(_normalize_key_name(_key_to_string(key)))
+
+    def _should_stop_for_key(self, normalized_key: str) -> bool:
+        if normalized_key == self.emergency_stop_key:
+            return True
+        return bool(self.emergency_stop_combo and self.emergency_stop_combo <= self._pressed_keys)
+
+    def _on_scroll(self, _x: int, _y: int, _dx: int, dy: int) -> None:
+        with self._lock:
+            self.script.actions.append(
+                RecordedAction(
+                    type=SCROLL,
+                    amount=int(dy),
+                    delay_ms=self._elapsed_since_last_action(),
+                )
+            )
+        _log(self.on_log, f"Captured scroll: {dy}")
+        self._emit_change()
+
+    def _elapsed_since_last_action(self) -> int:
+        now = time.monotonic()
+        elapsed = max(0, round((now - self._last_action_at) * 1000))
+        self._last_action_at = now
+        return elapsed
+
+    def _emit_change(self) -> None:
+        if self.on_change is not None:
+            self.on_change(self.script)
+
+    def _is_ignored_point(self, x: int, y: int) -> bool:
+        if self.ignored_regions is None:
+            return False
+        return point_in_regions((x, y), self.ignored_regions())
+
+
+def _wait_for_anchor(
+    anchor: VisualAnchor,
+    anchors: dict[str, VisualAnchor],
+    timeout_ms: int,
+    retry_ms: int,
+    screen_provider: Callable[[], ScreenFrame],
+    project_dir: str | Path | None,
+    stop_event: threading.Event,
+) -> tuple[MatchResult, ScreenFrame]:
+    deadline = time.monotonic() + timeout_ms / 1000
+    last_message = ""
+    last_frame: ScreenFrame | None = None
+    last_result: MatchResult | None = None
+    while time.monotonic() <= deadline:
+        _raise_if_stopped(stop_event)
+        frame = capture_for_anchor(anchor, screen_provider)
+        last_frame = frame
+        result = match_anchor_with_parent(
+            frame.image,
+            anchor,
+            anchors,
+            project_dir=project_dir,
+        )
+        last_result = result
+        if result.found and result.click_point is not None:
+            return result, frame
+        last_message = result.message
+        _sleep_ms(retry_ms, stop_event)
+    raise PlaybackTimeoutError(
+        f"Anchor not found before timeout: {anchor.name}. {last_message}",
+        frame=last_frame,
+        match=last_result,
+        anchor_id=anchor.id,
+        anchor_name=anchor.name,
+    )
+
+
+def _start_stop_listener(stop_event: threading.Event, stop_key: str) -> Any | None:
+    try:
+        from pynput import keyboard
+    except ImportError:
+        return None
+
+    def on_press(key: Any) -> None:
+        if _key_to_string(key).lower() == str(stop_key).lower():
+            stop_event.set()
+
+    listener = keyboard.Listener(on_press=on_press)
+    listener.start()
+    return listener
+
+
+def _sleep_ms(delay_ms: int, stop_event: threading.Event) -> None:
+    end_time = time.monotonic() + max(0, delay_ms) / 1000
+    while time.monotonic() < end_time:
+        _raise_if_stopped(stop_event)
+        time.sleep(min(0.05, max(0, end_time - time.monotonic())))
+
+
+def _raise_if_stopped(stop_event: threading.Event) -> None:
+    if stop_event.is_set():
+        raise PlaybackStoppedError("Playback stopped.")
+
+
+def _require_cv2() -> Any:
+    try:
+        import cv2
+    except ImportError as exc:
+        raise OptionalDependencyError("opencv-python is required for image matching.") from exc
+    return cv2
+
+
+def _normalize_size(raw_value: int | tuple[int, int]) -> tuple[int, int]:
+    if isinstance(raw_value, int):
+        return (raw_value, raw_value)
+    return (int(raw_value[0]), int(raw_value[1]))
+
+
+def _pair(value: Any, fallback: tuple[int, int]) -> tuple[int, int]:
+    if not value:
+        return fallback
+    return (int(value[0]), int(value[1]))
+
+
+def _float_pair(value: Any, fallback: tuple[float, float]) -> tuple[float, float]:
+    if not value:
+        return fallback
+    return (float(value[0]), float(value[1]))
+
+
+def _normalize_workflow(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {"entry": "", "nodes": [], "edges": []}
+    return {
+        "entry": str(value.get("entry") or ""),
+        "nodes": list(value.get("nodes", [])),
+        "edges": list(value.get("edges", [])),
+    }
+
+
+def _optional_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    return int(value)
+
+
+def _optional_int_pair(value: Any) -> tuple[int, int] | None:
+    if not value:
+        return None
+    return (int(value[0]), int(value[1]))
+
+
+def _optional_float_pair(value: Any) -> tuple[float, float] | None:
+    if not value:
+        return None
+    return (float(value[0]), float(value[1]))
+
+
+def _normalize_parameter_type(value: Any) -> str:
+    parameter_type = str(value or PARAM_BOOL)
+    if parameter_type in {PARAM_BOOL, PARAM_STRING, PARAM_NUMBER}:
+        return parameter_type
+    return PARAM_STRING
+
+
+def _coerce_runtime_value(parameter_type: str, value: Any, fallback: Any) -> Any:
+    if value is None:
+        value = fallback
+    if parameter_type == PARAM_BOOL:
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "on"}
+        return bool(value)
+    if parameter_type == PARAM_NUMBER:
+        if value in ("", None):
+            return fallback if fallback is not None else 0
+        if isinstance(value, (int, float)):
+            return value
+        text = str(value)
+        return float(text) if "." in text else int(text)
+    return "" if value is None else str(value)
+
+
+def _normalize_timeout_policy(value: Any) -> str:
+    policy = str(value or TIMEOUT_NEXT)
+    return policy if policy in TIMEOUT_POLICIES else TIMEOUT_NEXT
+
+
+def _safe_file_stem(raw_value: str) -> str:
+    safe = "".join(char if char.isalnum() or char in {"-", "_"} else "_" for char in raw_value)
+    return safe.strip("_") or "anchor"
+
+
+def _key_to_string(key: Any) -> str:
+    char = getattr(key, "char", None)
+    if char:
+        return str(char)
+    name = getattr(key, "name", None)
+    if name:
+        return str(name)
+    raw_value = str(key)
+    return raw_value.replace("Key.", "")
+
+
+def _normalize_key_name(raw_value: str) -> str:
+    value = raw_value.lower()
+    aliases = {
+        "ctrl_l": "ctrl",
+        "ctrl_r": "ctrl",
+        "alt_l": "alt",
+        "alt_r": "alt",
+        "shift_l": "shift",
+        "shift_r": "shift",
+    }
+    return aliases.get(value, value)
+
+
+def _add_points(point: tuple[int, int] | None, origin: tuple[int, int]) -> tuple[int, int] | None:
+    if point is None:
+        return None
+    return (point[0] + origin[0], point[1] + origin[1])
+
+
+def _offset_bbox(
+    bbox: tuple[int, int, int, int] | None,
+    origin: tuple[int, int],
+) -> tuple[int, int, int, int] | None:
+    if bbox is None:
+        return None
+    return (bbox[0] + origin[0], bbox[1] + origin[1], bbox[2], bbox[3])
+
+
+def _log(on_log: Callable[[str], None] | None, message: str) -> None:
+    if on_log is not None:
+        on_log(message)
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
