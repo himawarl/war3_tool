@@ -7,6 +7,9 @@ import pytest
 
 from war3_tool.tools.visual_script_recorder.service import (
     CLICK_ANCHOR,
+    KEY_DOWN,
+    KEY_UP,
+    KEYPRESS,
     MATCH_TEMPLATE,
     NODE_ACTION,
     NODE_CONDITION,
@@ -16,10 +19,12 @@ from war3_tool.tools.visual_script_recorder.service import (
     NODE_SUBFLOW,
     NODE_SWITCH,
     PARAM_BOOL,
+    RECORDED_SUBFLOW_RANGES,
     TIMEOUT_RETRY_STEP,
     TIMEOUT_STOP,
     PlaybackError,
     RecordedAction,
+    RecorderSession,
     RuntimeParameter,
     RuntimeParameterPreset,
     ScreenFrame,
@@ -148,6 +153,58 @@ def test_build_linear_workflow_uses_anchor_alias() -> None:
     workflow = build_linear_workflow(script)
 
     assert workflow["nodes"][0]["name"] == "1. click_anchor: 确认按钮"
+
+
+def test_build_linear_workflow_groups_keyboard_after_previous_anchor() -> None:
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="a1",
+                name="Confirm",
+                image_path="anchors/ok.png",
+                crop_size=(10, 10),
+                click_offset_ratio=(0.5, 0.5),
+            ),
+            VisualAnchor(
+                id="a2",
+                name="Next",
+                image_path="anchors/next.png",
+                crop_size=(10, 10),
+                click_offset_ratio=(0.5, 0.5),
+            ),
+        ],
+        actions=[
+            RecordedAction(type=CLICK_ANCHOR, anchor_id="a1"),
+            RecordedAction(type=KEY_DOWN, key="alt_l"),
+            RecordedAction(type=KEY_DOWN, key="q"),
+            RecordedAction(type=KEY_UP, key="q"),
+            RecordedAction(type=KEY_UP, key="alt_l"),
+            RecordedAction(type=CLICK_ANCHOR, anchor_id="a2"),
+        ],
+    )
+
+    workflow = build_linear_workflow(script)
+    action_nodes = [node for node in workflow["nodes"] if node.get("node_kind") == NODE_ACTION]
+
+    assert [node["action_indices"] for node in action_nodes] == [[0, 1, 2, 3, 4], [5]]
+    assert action_nodes[0]["name"] == "1. click_anchor: Confirm (+4 actions)"
+
+
+def test_build_linear_workflow_groups_leading_keyboard_as_node() -> None:
+    script = VisualScript(
+        actions=[
+            RecordedAction(type=KEY_DOWN, key="q"),
+            RecordedAction(type=KEY_UP, key="q"),
+            RecordedAction(type=KEY_DOWN, key="w"),
+            RecordedAction(type=KEY_UP, key="w"),
+        ],
+    )
+
+    workflow = build_linear_workflow(script)
+    action_nodes = [node for node in workflow["nodes"] if node.get("node_kind") == NODE_ACTION]
+
+    assert len(action_nodes) == 1
+    assert action_nodes[0]["action_indices"] == [0, 1, 2, 3]
 
 
 def test_click_offset_ratio_round_trip() -> None:
@@ -324,6 +381,12 @@ class _FakeInputController:
     def press_key(self, key: str) -> None:
         self.pressed.append(key)
 
+    def key_down(self, key: str) -> None:
+        self.pressed.append(f"down:{key}")
+
+    def key_up(self, key: str) -> None:
+        self.pressed.append(f"up:{key}")
+
     def hotkey(self, keys: list[str]) -> None:
         self.pressed.append("+".join(keys))
 
@@ -343,6 +406,16 @@ class _TimedClickController:
 
     def click_current(self, button: str = "left") -> None:
         self.events.append((f"click:{button}", time.monotonic()))
+
+
+class _NamedKey:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+class _CharKey:
+    def __init__(self, char: str) -> None:
+        self.char = char
 
 
 def _timeout_script(workspace_tmp_path: Path, timeout_policy: str) -> VisualScript:
@@ -392,6 +465,121 @@ def test_playback_timeout_defaults_to_next(workspace_tmp_path: Path) -> None:
     )
 
     assert controller.pressed == ["x"]
+
+
+def test_playback_sends_keydown_keyup_and_keeps_keypress_alias(
+    workspace_tmp_path: Path,
+) -> None:
+    controller = _FakeInputController()
+    script = VisualScript(
+        actions=[
+            RecordedAction(type=KEY_DOWN, key="alt_l"),
+            RecordedAction(type=KEY_DOWN, key="q"),
+            RecordedAction(type=KEY_UP, key="q"),
+            RecordedAction(type=KEY_UP, key="alt_l"),
+            RecordedAction(type=KEYPRESS, key="e"),
+        ],
+    )
+
+    playback_script(script, project_dir=workspace_tmp_path, input_controller=controller)
+
+    assert controller.pressed == ["down:alt_l", "down:q", "up:q", "up:alt_l", "e"]
+
+
+def test_playback_action_node_can_execute_grouped_actions(workspace_tmp_path: Path) -> None:
+    controller = _FakeInputController()
+    script = VisualScript(
+        actions=[
+            RecordedAction(type=KEY_DOWN, key="alt_l"),
+            RecordedAction(type=KEY_DOWN, key="q"),
+            RecordedAction(type=KEY_UP, key="q"),
+            RecordedAction(type=KEY_UP, key="alt_l"),
+        ],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {
+                    "id": "action_group",
+                    "node_kind": NODE_ACTION,
+                    "action_index": 0,
+                    "action_indices": [0, 1, 2, 3],
+                },
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "action_group", "kind": "next"},
+                {"source": "action_group", "target": "end_main", "kind": "success"},
+            ],
+        },
+        settings={"workflow_edited": True},
+    )
+
+    playback_script(script, project_dir=workspace_tmp_path, input_controller=controller)
+
+    assert controller.pressed == ["down:alt_l", "down:q", "up:q", "up:alt_l"]
+
+
+def test_recorder_captures_default_keyboard_actions_as_keydown_keyup(
+    workspace_tmp_path: Path,
+) -> None:
+    session = RecorderSession(workspace_tmp_path)
+    session._started_at = time.monotonic()
+    session._last_action_at = session._started_at
+
+    session._on_key_press(_NamedKey("alt_l"))
+    session._on_key_press(_CharKey("q"))
+    session._on_key_release(_CharKey("q"))
+    session._on_key_release(_NamedKey("alt_l"))
+
+    assert [(action.type, action.key) for action in session.script.actions] == [
+        (KEY_DOWN, "alt_l"),
+        (KEY_DOWN, "q"),
+        (KEY_UP, "q"),
+        (KEY_UP, "alt_l"),
+    ]
+
+
+def test_recorder_double_alt_toggles_subflow_without_recording_marker_tap(
+    workspace_tmp_path: Path,
+) -> None:
+    session = RecorderSession(workspace_tmp_path)
+    session._started_at = time.monotonic()
+    session._last_action_at = session._started_at
+
+    session._on_key_press(_NamedKey("alt_l"))
+    session._on_key_release(_NamedKey("alt_l"))
+    session._on_key_press(_NamedKey("alt_l"))
+
+    assert session.script.actions == []
+    assert session._active_subflow_start_index == 0
+
+
+def test_recorder_double_alt_subflow_range_becomes_main_subflow_node(
+    workspace_tmp_path: Path,
+) -> None:
+    session = RecorderSession(workspace_tmp_path)
+    session.script.actions.append(RecordedAction(type=CLICK_ANCHOR, anchor_id="before"))
+    session._toggle_recorded_subflow()
+    session.script.actions.extend(
+        [
+            RecordedAction(type=CLICK_ANCHOR, anchor_id="inside"),
+            RecordedAction(type=KEY_DOWN, key="q"),
+            RecordedAction(type=KEY_UP, key="q"),
+        ]
+    )
+    session._toggle_recorded_subflow()
+
+    workflow = build_linear_workflow(session.script)
+    subflow_nodes = [
+        node for node in workflow["nodes"] if node.get("node_kind") == NODE_SUBFLOW
+    ]
+
+    assert len(session.script.subflows) == 1
+    assert session.script.settings[RECORDED_SUBFLOW_RANGES] == [
+        {"subflow_id": "recorded_subflow_1", "start_index": 1, "end_index": 4}
+    ]
+    assert subflow_nodes[0]["subflow_id"] == "recorded_subflow_1"
 
 
 def test_linear_playback_uses_coordinate_fallback_after_image_timeout(

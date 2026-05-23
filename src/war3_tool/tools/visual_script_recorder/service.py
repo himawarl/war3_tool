@@ -24,14 +24,19 @@ DEFAULT_SETTINGS = {
     "default_retry_ms": DEFAULT_RETRY_MS,
     "allow_coordinate_fallback": True,
     "workflow_edited": False,
+    "recorded_subflow_ranges": [],
 }
 
 CLICK_ANCHOR = "click_anchor"
 PRESS_KEY = "press_key"
+KEYPRESS = "keypress"
+KEY_DOWN = "keydown"
+KEY_UP = "keyup"
 HOTKEY = "hotkey"
 WAIT = "wait"
 WAIT_IMAGE = "wait_image"
 SCROLL = "scroll"
+RECORDED_SUBFLOW_RANGES = "recorded_subflow_ranges"
 
 TIMEOUT_NEXT = "next"
 TIMEOUT_STOP = "stop"
@@ -417,32 +422,112 @@ class _ExecutionArtifacts:
 
 
 def build_linear_workflow(script: VisualScript) -> dict[str, Any]:
-    start_node_id = "start_main"
-    end_node_id = "end_main"
+    return _build_action_workflow(
+        script,
+        list(range(len(script.actions))),
+        start_node_id="start_main",
+        end_node_id="end_main",
+        include_recorded_subflows=True,
+    )
+
+
+def _build_action_workflow(
+    script: VisualScript,
+    action_indexes: list[int],
+    *,
+    start_node_id: str,
+    end_node_id: str,
+    include_recorded_subflows: bool = False,
+) -> dict[str, Any]:
     nodes = []
     edges = []
     previous_id = start_node_id
-    for index, action in enumerate(script.actions):
+    index_set = {index for index in action_indexes if 0 <= index < len(script.actions)}
+    ordered_indexes = [index for index in action_indexes if index in index_set]
+    subflow_ranges = (
+        _recorded_subflow_ranges(script, index_set) if include_recorded_subflows else {}
+    )
+    action_to_node: dict[int, str] = {}
+    cursor = 0
+    visual_index = 0
+    while cursor < len(ordered_indexes):
+        index = ordered_indexes[cursor]
+        subflow_range = subflow_ranges.get(index)
+        if subflow_range is not None:
+            subflow_id, _start, end = subflow_range
+            subflow = next((item for item in script.subflows if item.id == subflow_id), None)
+            if subflow is not None:
+                node_id = f"subflow_{subflow_id}"
+                nodes.append(
+                    {
+                        "id": node_id,
+                        "node_kind": NODE_SUBFLOW,
+                        "subflow_id": subflow_id,
+                        "name": f"Subflow: {subflow.name}",
+                        "x": 240 + visual_index * 240,
+                        "y": 90,
+                    }
+                )
+                edges.append({"source": previous_id, "target": node_id, "kind": EDGE_NEXT})
+                for action_index in range(index, end):
+                    action_to_node[action_index] = node_id
+                previous_id = node_id
+                visual_index += 1
+                while cursor < len(ordered_indexes) and ordered_indexes[cursor] < end:
+                    cursor += 1
+                continue
+        action = script.actions[index]
+        group = [index]
+        cursor += 1
+        if action.type == CLICK_ANCHOR:
+            while cursor < len(ordered_indexes):
+                next_index = ordered_indexes[cursor]
+                if next_index in subflow_ranges:
+                    break
+                next_action = script.actions[next_index]
+                if next_action.type == CLICK_ANCHOR or not _is_keyboard_action(next_action):
+                    break
+                group.append(next_index)
+                cursor += 1
+        else:
+            while cursor < len(ordered_indexes):
+                next_index = ordered_indexes[cursor]
+                if next_index in subflow_ranges:
+                    break
+                next_action = script.actions[next_index]
+                if next_action.type == CLICK_ANCHOR:
+                    break
+                group.append(next_index)
+                cursor += 1
         node_id = action_node_id(index)
+        node_name = action_label(action, script.anchors, index)
+        if len(group) > 1:
+            node_name = f"{node_name} (+{len(group) - 1} actions)"
         nodes.append(
             {
                 "id": node_id,
                 "node_kind": NODE_ACTION,
                 "action_index": index,
-                "name": action_label(action, script.anchors, index),
-                "x": 240 + index * 240,
+                "action_indices": group,
+                "name": node_name,
+                "x": 240 + visual_index * 240,
                 "y": 0,
             }
         )
         edges.append({"source": previous_id, "target": node_id, "kind": EDGE_NEXT})
+        for action_index in group:
+            action_to_node[action_index] = node_id
         previous_id = node_id
-        if action.timeout_policy == TIMEOUT_RETRY_STEP and action.timeout_target_index is not None:
+        visual_index += 1
+    for action_index, source_node_id in action_to_node.items():
+        action = script.actions[action_index]
+        target_index = action.timeout_target_index
+        if action.timeout_policy != TIMEOUT_RETRY_STEP or target_index is None:
+            continue
+        target_node_id = action_to_node.get(target_index)
+        if target_node_id is not None and target_node_id != source_node_id:
             edges.append(
-                {
-                    "source": node_id,
-                    "target": action_node_id(action.timeout_target_index),
-                    "kind": EDGE_TIMEOUT,
-                }
+                {"source": source_node_id, "target": target_node_id, "kind": EDGE_TIMEOUT}
             )
     nodes.extend(
         [
@@ -451,13 +536,39 @@ def build_linear_workflow(script: VisualScript) -> dict[str, Any]:
                 "id": end_node_id,
                 "node_kind": NODE_END,
                 "name": "End",
-                "x": 240 + len(script.actions) * 240,
+                "x": 240 + visual_index * 240,
                 "y": 0,
             },
         ]
     )
     edges.append({"source": previous_id, "target": end_node_id, "kind": EDGE_SUCCESS})
     return {"entry": start_node_id, "nodes": nodes, "edges": edges}
+
+
+def _is_keyboard_action(action: RecordedAction) -> bool:
+    return action.type in {PRESS_KEY, KEYPRESS, KEY_DOWN, KEY_UP, HOTKEY}
+
+
+def _recorded_subflow_ranges(
+    script: VisualScript,
+    allowed_indexes: set[int],
+) -> dict[int, tuple[str, int, int]]:
+    ranges: dict[int, tuple[str, int, int]] = {}
+    known_subflows = {subflow.id for subflow in script.subflows}
+    for item in script.settings.get(RECORDED_SUBFLOW_RANGES, []):
+        if not isinstance(item, dict):
+            continue
+        subflow_id = str(item.get("subflow_id") or "")
+        if subflow_id not in known_subflows:
+            continue
+        start = _optional_int(item.get("start_index"))
+        end = _optional_int(item.get("end_index"))
+        if start is None or end is None or start >= end:
+            continue
+        if start not in allowed_indexes:
+            continue
+        ranges[start] = (subflow_id, start, end)
+    return ranges
 
 
 def validate_visual_script(script: VisualScript) -> list[str]:
@@ -1481,30 +1592,44 @@ def _execute_action_node(
     dry_run: bool,
     context: dict[str, Any],
 ) -> str | None:
-    action_index = int(node.get("action_index", -1))
-    if action_index < 0 or action_index >= len(script.actions):
-        raise PlaybackError(f"Workflow action node references invalid index: {action_index}")
-    action = script.actions[action_index]
-    try:
-        _perform_recorded_action(
-            action,
-            action_index=action_index,
-            anchors=anchors,
-            project_dir=project_dir,
-            screen_provider=screen_provider,
-            input_controller=input_controller,
-            stop_event=stop_event,
-            on_log=on_log,
-            dry_run=dry_run,
-            context=context,
-        )
-    except PlaybackTimeoutError as exc:
-        timeout_target = _workflow_timeout_target(node["id"], action, script, edge_index)
-        if timeout_target is None:
-            raise exc
-        _log(on_log, f"{action_index + 1}: timeout, jumping to {timeout_target}.")
-        return timeout_target
+    action_indices = _action_indices_for_node(node)
+    if not action_indices:
+        raise PlaybackError("Workflow action node references no actions.")
+    for action_index in action_indices:
+        if action_index < 0 or action_index >= len(script.actions):
+            raise PlaybackError(f"Workflow action node references invalid index: {action_index}")
+    for action_index in action_indices:
+        action = script.actions[action_index]
+        try:
+            _perform_recorded_action(
+                action,
+                action_index=action_index,
+                anchors=anchors,
+                project_dir=project_dir,
+                screen_provider=screen_provider,
+                input_controller=input_controller,
+                stop_event=stop_event,
+                on_log=on_log,
+                dry_run=dry_run,
+                context=context,
+            )
+        except PlaybackTimeoutError as exc:
+            timeout_target = _workflow_timeout_target(node["id"], action, script, edge_index)
+            if timeout_target is None:
+                raise exc
+            _log(on_log, f"{action_index + 1}: timeout, jumping to {timeout_target}.")
+            return timeout_target
     return _workflow_next_target(edge_index, node["id"], EDGE_SUCCESS, EDGE_NEXT)
+
+
+def _action_indices_for_node(node: dict[str, Any]) -> list[int]:
+    raw_indices = node.get("action_indices")
+    if isinstance(raw_indices, list):
+        return [int(item) for item in raw_indices]
+    if isinstance(raw_indices, str) and raw_indices.strip():
+        return [int(item.strip()) for item in raw_indices.split(",") if item.strip()]
+    action_index = int(node.get("action_index", -1))
+    return [action_index] if action_index >= 0 else []
 
 
 def _perform_recorded_action(
@@ -1528,10 +1653,20 @@ def _perform_recorded_action(
         if not dry_run:
             _sleep_ms(action.timeout_ms, stop_event)
         return
-    if action.type == PRESS_KEY and action.key:
+    if action.type in {PRESS_KEY, KEYPRESS} and action.key:
         _log(on_log, f"{step_number}: press {action.key}")
         if not dry_run:
             input_controller.press_key(action.key)
+        return
+    if action.type == KEY_DOWN and action.key:
+        _log(on_log, f"{step_number}: keydown {action.key}")
+        if not dry_run:
+            input_controller.key_down(action.key)
+        return
+    if action.type == KEY_UP and action.key:
+        _log(on_log, f"{step_number}: keyup {action.key}")
+        if not dry_run:
+            input_controller.key_up(action.key)
         return
     if action.type == HOTKEY and action.keys:
         _log(on_log, f"{step_number}: hotkey {'+'.join(action.keys)}")
@@ -1892,7 +2027,7 @@ def _workflow_entry_id(
 
 
 def _workflow_node_kind(node: dict[str, Any]) -> str:
-    if "action_index" in node:
+    if "action_index" in node or "action_indices" in node:
         return NODE_ACTION
     return str(node.get("node_kind") or NODE_CONDITION)
 
@@ -2036,21 +2171,27 @@ def _validate_workflow_structure(
     for node_id, node in node_map.items():
         node_kind = _workflow_node_kind(node)
         if node_kind == NODE_ACTION:
-            action_index = int(node.get("action_index", -1))
-            if action_index < 0 or action_index >= len(actions):
+            action_indices = _action_indices_for_node(node)
+            if not action_indices:
                 issues.append(
-                    "Workflow "
-                    f"'{workflow_name}' action node '{node_id}' references invalid action "
-                    f"{action_index}."
+                    f"Workflow '{workflow_name}' action node '{node_id}' references no actions."
                 )
                 continue
-            action = actions[action_index]
-            if action.anchor_id and action.anchor_id not in anchor_ids:
-                issues.append(
-                    "Workflow "
-                    f"'{workflow_name}' action node '{node_id}' references missing anchor "
-                    f"'{action.anchor_id}'."
-                )
+            for action_index in action_indices:
+                if action_index < 0 or action_index >= len(actions):
+                    issues.append(
+                        "Workflow "
+                        f"'{workflow_name}' action node '{node_id}' references invalid action "
+                        f"{action_index}."
+                    )
+                    continue
+                action = actions[action_index]
+                if action.anchor_id and action.anchor_id not in anchor_ids:
+                    issues.append(
+                        "Workflow "
+                        f"'{workflow_name}' action node '{node_id}' references missing anchor "
+                        f"'{action.anchor_id}'."
+                    )
         elif node_kind == NODE_IMAGE_CONDITION:
             anchor_id = str(node.get("anchor_id") or "")
             if not anchor_id or anchor_id not in anchor_ids:
@@ -2143,6 +2284,12 @@ class _DryRunInputController:
     def press_key(self, key: str) -> None:
         return None
 
+    def key_down(self, key: str) -> None:
+        return None
+
+    def key_up(self, key: str) -> None:
+        return None
+
     def hotkey(self, keys: list[str]) -> None:
         return None
 
@@ -2165,8 +2312,15 @@ class InputController:
         self._mouse = mouse.Controller()
 
     def press_key(self, key: str) -> None:
+        self.key_down(key)
+        self.key_up(key)
+
+    def key_down(self, key: str) -> None:
         resolved = self._resolve_key(key)
         self._keyboard.press(resolved)
+
+    def key_up(self, key: str) -> None:
+        resolved = self._resolve_key(key)
         self._keyboard.release(resolved)
 
     def hotkey(self, keys: list[str]) -> None:
@@ -2318,6 +2472,10 @@ class RecorderSession:
         self._last_click_at = 0.0
         self._last_click_point: tuple[int, int] | None = None
         self._pressed_keys: set[str] = set()
+        self._recorded_key_downs: dict[str, str] = {}
+        self._last_alt_tap_at = 0.0
+        self._active_subflow_start_index: int | None = None
+        self._active_subflow_id: str | None = None
         self._pending_parent_anchor: VisualAnchor | None = None
         self._lock = threading.Lock()
 
@@ -2333,6 +2491,11 @@ class RecorderSession:
         self._polling_stop.clear()
         self._capture_queue = queue.Queue()
         self._pending_parent_anchor = None
+        self._pressed_keys.clear()
+        self._recorded_key_downs.clear()
+        self._last_alt_tap_at = 0.0
+        self._active_subflow_start_index = None
+        self._active_subflow_id = None
         self._capture_worker = threading.Thread(
             target=self._process_capture_queue,
             name="visual-recorder-capture-worker",
@@ -2374,6 +2537,7 @@ class RecorderSession:
         self._raw_input_window = None
         self._raw_input_wnd_proc = None
         self._capture_worker = None
+        self._finish_active_subflow_if_needed()
         self._discard_pending_parent_anchor()
         _log(self.on_log, "Recording stopped.")
         return self.script
@@ -2958,6 +3122,8 @@ class RecorderSession:
     def _on_key_press(self, key: Any) -> None:
         value = _key_to_string(key)
         normalized = _normalize_key_name(value)
+        if normalized in self._pressed_keys:
+            return
         self._pressed_keys.add(normalized)
         if self._should_stop_for_key(normalized):
             _log(self.on_log, "Emergency stop key/combo pressed.")
@@ -2967,21 +3133,109 @@ class RecorderSession:
         if normalized == "ctrl":
             self.capture_parent_anchor_at_cursor()
             return
+        if normalized == "alt":
+            now = time.monotonic()
+            if now - self._last_alt_tap_at <= 0.45:
+                self._last_alt_tap_at = 0.0
+                self._remove_trailing_key_tap("alt")
+                self._toggle_recorded_subflow()
+                return
+            self._last_alt_tap_at = now
         if normalized in self.emergency_stop_combo:
             return
         with self._lock:
             self.script.actions.append(
                 RecordedAction(
-                    type=PRESS_KEY,
+                    type=KEY_DOWN,
                     key=value,
                     delay_ms=self._elapsed_since_last_action(),
                 )
             )
-        _log(self.on_log, f"Captured key: {value}")
+            self._recorded_key_downs[normalized] = value
+        _log(self.on_log, f"Captured keydown: {value}")
         self._emit_change()
 
     def _on_key_release(self, key: Any) -> None:
-        self._pressed_keys.discard(_normalize_key_name(_key_to_string(key)))
+        value = _key_to_string(key)
+        normalized = _normalize_key_name(value)
+        self._pressed_keys.discard(normalized)
+        with self._lock:
+            keydown_value = self._recorded_key_downs.pop(normalized, None)
+            if keydown_value is None:
+                return
+            self.script.actions.append(
+                RecordedAction(
+                    type=KEY_UP,
+                    key=keydown_value,
+                    delay_ms=self._elapsed_since_last_action(),
+                )
+            )
+        _log(self.on_log, f"Captured keyup: {keydown_value}")
+        self._emit_change()
+
+    def _remove_trailing_key_tap(self, normalized_key: str) -> None:
+        with self._lock:
+            if len(self.script.actions) < 2:
+                return
+            key_down = self.script.actions[-2]
+            key_up = self.script.actions[-1]
+            if key_down.type != KEY_DOWN or key_up.type != KEY_UP:
+                return
+            if _normalize_key_name(key_down.key or "") != normalized_key:
+                return
+            if _normalize_key_name(key_up.key or "") != normalized_key:
+                return
+            del self.script.actions[-2:]
+        _log(self.on_log, f"Removed {normalized_key} marker tap from recorded actions.")
+        self._emit_change()
+
+    def _toggle_recorded_subflow(self) -> None:
+        with self._lock:
+            if self._active_subflow_start_index is None:
+                self._active_subflow_start_index = len(self.script.actions)
+                self._active_subflow_id = f"recorded_subflow_{len(self.script.subflows) + 1}"
+                _log(self.on_log, "Started subflow recording by double Alt.")
+                return
+        self._finish_active_subflow_if_needed()
+
+    def _finish_active_subflow_if_needed(self) -> None:
+        with self._lock:
+            start_index = self._active_subflow_start_index
+            subflow_id = self._active_subflow_id
+            self._active_subflow_start_index = None
+            self._active_subflow_id = None
+            if start_index is None or not subflow_id:
+                return
+            end_index = len(self.script.actions)
+            if end_index <= start_index:
+                _log(self.on_log, "Discarded empty subflow recording.")
+                return
+            subflow_index = len(self.script.subflows) + 1
+            subflow = WorkflowSubflow(
+                id=subflow_id,
+                name=f"Recorded Subflow {subflow_index}",
+                workflow=_build_action_workflow(
+                    self.script,
+                    list(range(start_index, end_index)),
+                    start_node_id=f"start_{subflow_id}",
+                    end_node_id=f"end_{subflow_id}",
+                ),
+            )
+            self.script.subflows.append(subflow)
+            ranges = list(self.script.settings.get(RECORDED_SUBFLOW_RANGES, []))
+            ranges.append(
+                {
+                    "subflow_id": subflow_id,
+                    "start_index": start_index,
+                    "end_index": end_index,
+                }
+            )
+            self.script.settings[RECORDED_SUBFLOW_RANGES] = ranges
+        _log(
+            self.on_log,
+            f"Finished subflow recording: {subflow.name} ({end_index - start_index} actions).",
+        )
+        self._emit_change()
 
     def _should_stop_for_key(self, normalized_key: str) -> bool:
         if normalized_key == self.emergency_stop_key:

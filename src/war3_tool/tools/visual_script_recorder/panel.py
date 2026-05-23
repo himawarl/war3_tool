@@ -4,11 +4,12 @@ import shutil
 import threading
 import uuid
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from NodeGraphQt import BaseNode, NodeGraph
-from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QEvent, QSettings, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QCloseEvent, QColor, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -93,6 +94,9 @@ START_RECORDING_HOTKEY_LABEL = "Ctrl+Alt+R"
 STOP_RECORDING_HOTKEY_LABEL = "Ctrl+End"
 CAPTURE_CURSOR_HOTKEY_LABEL = "Ctrl+Alt+C"
 EMERGENCY_STOP_KEY = "esc"
+OVERWRITE_SETTING_KEY = "visual_script_recorder/overwrite_recording"
+WORK_DIR_SETTING_KEY = "visual_script_recorder/work_dir"
+SCRIPT_FILE_SUFFIX = ".war3vrec.json"
 
 
 class _WorkflowActionNode(BaseNode):
@@ -105,6 +109,7 @@ class _WorkflowActionNode(BaseNode):
         self.add_output(EDGE_SUCCESS)
         self.add_output(EDGE_TIMEOUT)
         self.create_property("action_index", 0)
+        self.create_property("action_indices", "")
 
 
 class _WorkflowConditionNode(BaseNode):
@@ -262,6 +267,7 @@ WORKFLOW_NODE_TYPES = {
 }
 
 WORKFLOW_NODE_PROPERTIES = (
+    "action_indices",
     "anchor_id",
     "timeout_ms",
     "retry_ms",
@@ -368,9 +374,9 @@ class _RecordingControlWindow(QWidget):
         )
         self.setObjectName("recordingControlWindow")
         self.setWindowTitle("录制控制")
-        self.setFixedSize(176, 64)
+        self.setFixedSize(117, 32)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setContentsMargins(5, 5, 5, 5)
         self._stop_button = QPushButton("停止录制")
         self._stop_button.clicked.connect(self.stop_requested.emit)
         layout.addWidget(self._stop_button)
@@ -414,6 +420,69 @@ class _LogWindow(QWidget):
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override name.
         event.ignore()
         self.hide()
+
+
+class _SaveRecordingDialog(QDialog):
+    def __init__(
+        self,
+        work_dir: Path,
+        default_stem: str,
+        overwrite_default: bool,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("保存录制脚本")
+        self._work_dir = work_dir
+        self._default_stem = default_stem
+        self._name = QLineEdit()
+        self._name.setPlaceholderText(default_stem)
+        self._overwrite = QCheckBox("覆盖已有脚本")
+        self._overwrite.setChecked(overwrite_default)
+        self._target_label = QLabel()
+        self._target_label.setWordWrap(True)
+        save_button = QPushButton("保存")
+        cancel_button = QPushButton("取消")
+
+        form = QFormLayout()
+        form.addRow("脚本名", self._name)
+        form.addRow("", self._overwrite)
+        form.addRow("保存到", self._target_label)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(cancel_button)
+        buttons.addWidget(save_button)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addLayout(buttons)
+
+        self._name.textChanged.connect(self._refresh_target)
+        save_button.clicked.connect(self.accept)
+        cancel_button.clicked.connect(self.reject)
+        self._refresh_target()
+
+    def target_path(self) -> Path:
+        return self._work_dir / _script_filename(self._name.text(), self._default_stem)
+
+    def overwrite_existing(self) -> bool:
+        return self._overwrite.isChecked()
+
+    def accept(self) -> None:  # noqa: D102 - Qt override.
+        target = self.target_path()
+        if target.exists() and not self.overwrite_existing():
+            QMessageBox.warning(
+                self,
+                "脚本已存在",
+                "这个脚本名已经存在，请更换脚本名，或勾选覆盖已有脚本。",
+            )
+            self._name.setFocus()
+            self._name.selectAll()
+            return
+        super().accept()
+
+    def _refresh_target(self) -> None:
+        self._target_label.setText(str(self.target_path()))
 
 
 class _PreviewImageDialog(QDialog):
@@ -1244,7 +1313,7 @@ class WorkflowEditorWindow(QWidget):
         tool_grid.setVerticalSpacing(6)
         for index, (label, node_kind) in enumerate(tools):
             button = QPushButton(label)
-            button.setMinimumHeight(28)
+            button.setMinimumHeight(14)
             button.clicked.connect(lambda _checked=False, kind=node_kind: self._add_tool_node(kind))
             tool_grid.addWidget(button, index // 2, index % 2)
         layout.addLayout(tool_grid)
@@ -1562,7 +1631,10 @@ class WorkflowEditorWindow(QWidget):
                 node.set_property("node_kind", node_kind)
             for property_name in WORKFLOW_NODE_PROPERTIES:
                 if node.has_property(property_name) and property_name in node_data:
-                    node.set_property(property_name, node_data.get(property_name))
+                    value = node_data.get(property_name)
+                    if property_name == "action_indices" and isinstance(value, list):
+                        value = ",".join(str(item) for item in value)
+                    node.set_property(property_name, value)
             created_nodes[node_id] = node
         for edge in workflow.get("edges", []):
             source = created_nodes.get(edge.get("source"))
@@ -2089,7 +2161,8 @@ class VisualScriptRecorderPanel(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("toolPanel")
-        self._project_dir = self._default_project_dir()
+        self._settings = QSettings("war3_tool", "War3 Tool")
+        self._project_dir = self._configured_project_dir()
         self._script = VisualScript()
         self._current_script_path: Path | None = None
         self._recorder: RecorderSession | None = None
@@ -2102,6 +2175,8 @@ class VisualScriptRecorderPanel(QWidget):
         self._recognition_overlay = _RecognitionOverlay()
 
         self._crop_size = QSpinBox()
+        self._project_dir_input = QLineEdit()
+        self._project_dir_button = QPushButton("选择目录")
         self._start_button = QPushButton("开始录制")
         self._stop_button = QPushButton("停止录制")
         self._workflow_button = QPushButton("流程图")
@@ -2142,7 +2217,7 @@ class VisualScriptRecorderPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
 
-        title = QLabel("图片脚本录制器")
+        title = QLabel("脚本录制器")
         title.setObjectName("panelTitle")
         description = QLabel("录制点击时自动生成图片锚点，回放时通过图片识别定位目标。")
         description.setObjectName("panelDescription")
@@ -2154,6 +2229,13 @@ class VisualScriptRecorderPanel(QWidget):
         self._coordinate_fallback.setChecked(
             bool(self._script.settings.get("allow_coordinate_fallback", True))
         )
+        self._project_dir_input.setText(str(self._project_dir))
+        self._project_dir_input.setPlaceholderText(str(self._default_project_dir()))
+
+        project_row = QHBoxLayout()
+        project_row.addWidget(QLabel("工作目录"))
+        project_row.addWidget(self._project_dir_input, 1)
+        project_row.addWidget(self._project_dir_button)
 
         control_row = QHBoxLayout()
         control_row.addWidget(QLabel("锚点尺寸"))
@@ -2233,11 +2315,13 @@ class VisualScriptRecorderPanel(QWidget):
 
         layout.addWidget(title)
         layout.addWidget(description)
+        layout.addLayout(project_row)
         layout.addLayout(control_row)
         layout.addWidget(self._status)
         layout.addLayout(content_row, 1)
 
     def _connect_signals(self) -> None:
+        self._project_dir_button.clicked.connect(self._choose_project_dir)
         self._start_button.clicked.connect(self._start_recording)
         self._stop_button.clicked.connect(self._stop_recording)
         self._workflow_button.clicked.connect(self._open_workflow_editor)
@@ -2288,7 +2372,9 @@ class VisualScriptRecorderPanel(QWidget):
             self._append_log(message)
             QMessageBox.warning(self, "需要管理员权限", message)
             return
-        self._project_dir = self._default_project_dir()
+        self._project_dir = self._selected_project_dir()
+        self._project_dir.mkdir(parents=True, exist_ok=True)
+        self._settings.setValue(WORK_DIR_SETTING_KEY, str(self._project_dir))
         self._current_script_path = None
         self._script = VisualScript()
         self._recorder = RecorderSession(
@@ -2333,8 +2419,8 @@ class VisualScriptRecorderPanel(QWidget):
         self._start_button.setEnabled(True)
         self._stop_button.setEnabled(False)
         self._recording_control.hide()
-        self._autosave_and_reload_recording()
         self._show_window()
+        self._save_recording_with_dialog()
         self._refresh()
 
     def _capture_cursor_now(self) -> None:
@@ -2380,6 +2466,8 @@ class VisualScriptRecorderPanel(QWidget):
             QMessageBox.critical(self, "导出失败", str(exc))
             return
         self._project_dir = target_project_dir
+        self._project_dir_input.setText(str(self._project_dir))
+        self._settings.setValue(WORK_DIR_SETTING_KEY, str(self._project_dir))
         self._append_log(f"已导出: {target}")
         self._refresh()
 
@@ -2399,6 +2487,8 @@ class VisualScriptRecorderPanel(QWidget):
             return
         self._current_script_path = Path(path)
         self._project_dir = Path(path).parent
+        self._project_dir_input.setText(str(self._project_dir))
+        self._settings.setValue(WORK_DIR_SETTING_KEY, str(self._project_dir))
         self._append_script_summary("已打开", Path(path))
         if not self._script.anchors and not self._script.actions:
             QMessageBox.information(self, "空脚本", "这个脚本里没有锚点或动作。")
@@ -2767,7 +2857,57 @@ class VisualScriptRecorderPanel(QWidget):
         self._log_window.activateWindow()
 
     def _default_project_dir(self) -> Path:
-        return Path.home() / ".war3_tool" / "visual_recordings" / uuid.uuid4().hex[:12]
+        return Path.cwd() / "assert" / "scripts"
+
+    def _configured_project_dir(self) -> Path:
+        raw_value = self._settings.value(WORK_DIR_SETTING_KEY, "")
+        if raw_value:
+            return Path(str(raw_value)).expanduser()
+        return self._default_project_dir()
+
+    def _selected_project_dir(self) -> Path:
+        raw_value = self._project_dir_input.text().strip()
+        path = Path(raw_value).expanduser() if raw_value else self._default_project_dir()
+        if not path.is_absolute():
+            path = Path.cwd() / path
+        self._project_dir_input.setText(str(path))
+        return path
+
+    def _choose_project_dir(self) -> None:
+        current_dir = self._selected_project_dir()
+        path = QFileDialog.getExistingDirectory(self, "选择工作目录", str(current_dir))
+        if not path:
+            return
+        self._project_dir = Path(path)
+        self._project_dir_input.setText(str(self._project_dir))
+        self._settings.setValue(WORK_DIR_SETTING_KEY, str(self._project_dir))
+
+    def _save_recording_with_dialog(self) -> bool:
+        self._project_dir = self._selected_project_dir()
+        self._project_dir.mkdir(parents=True, exist_ok=True)
+        default_stem = _timestamp_script_stem()
+        dialog = _SaveRecordingDialog(
+            self._project_dir,
+            default_stem,
+            _settings_bool(self._settings.value(OVERWRITE_SETTING_KEY, False)),
+            self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            self._append_log("录制已停止，脚本尚未保存。")
+            return False
+        target = dialog.target_path()
+        try:
+            save_script(self._script, target)
+            self._script = load_script(target)
+        except Exception as exc:  # noqa: BLE001 - save failures should be visible.
+            QMessageBox.warning(self, "保存失败", str(exc))
+            self._append_log(f"保存失败: {exc}")
+            return False
+        self._settings.setValue(OVERWRITE_SETTING_KEY, dialog.overwrite_existing())
+        self._settings.setValue(WORK_DIR_SETTING_KEY, str(self._project_dir))
+        self._current_script_path = target
+        self._append_script_summary("已保存并加载", target)
+        return True
 
     def _autosave_and_reload_recording(self) -> None:
         path = self._project_dir / "visual_script.war3vrec.json"
@@ -2817,6 +2957,27 @@ class VisualScriptRecorderPanel(QWidget):
         if not self._recording_control.isVisible():
             return []
         return [self._recording_control.region()]
+
+
+def _timestamp_script_stem() -> str:
+    return datetime.now().strftime("%Y%m%d_%H%M%S")
+
+
+def _script_filename(raw_value: str, fallback_stem: str) -> str:
+    name = Path(raw_value.strip()).name if raw_value.strip() else fallback_stem
+    invalid_chars = '<>:"/\\|?*'
+    name = "".join("_" if char in invalid_chars else char for char in name).strip()
+    if not name:
+        name = fallback_stem
+    if not name.endswith(SCRIPT_FILE_SUFFIX):
+        name = f"{name}{SCRIPT_FILE_SUFFIX}"
+    return name
+
+
+def _settings_bool(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.lower() in {"1", "true", "yes", "on"}
+    return bool(value)
 
 
 def create_panel() -> QWidget:

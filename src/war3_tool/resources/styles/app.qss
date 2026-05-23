@@ -85,10 +85,11 @@ QLabel#panelDescription {
 }
 
 QPushButton {
-    min-height: 34px;
-    padding: 6px 14px;
+    min-height: 17px;
+    padding: 3px 9px;
     border: 1px solid $primary;
     border-radius: 6px;
+    font-size: 10px;
     color: $primary_text;
     background: $primary;
 }
