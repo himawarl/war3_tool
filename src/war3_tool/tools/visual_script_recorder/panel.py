@@ -2207,6 +2207,7 @@ class VisualScriptRecorderPanel(QWidget):
         self._status = QLabel()
         self._log_window = _LogWindow()
         self._log_lines: list[str] = []
+        self._loading_anchor_fields = False
 
         self._build_layout()
         self._connect_signals()
@@ -2332,6 +2333,7 @@ class VisualScriptRecorderPanel(QWidget):
         self._play_button.clicked.connect(self._start_playback)
         self._stop_playback_button.clicked.connect(self._stop_playback)
         self._apply_button.clicked.connect(self._apply_anchor_edits)
+        self._name.editingFinished.connect(self._apply_anchor_name_edit)
         self._replace_button.clicked.connect(self._replace_anchor_image)
         self._crop_button.clicked.connect(self._crop_anchor_image)
         self._apply_action_button.clicked.connect(self._apply_action_edits)
@@ -2615,11 +2617,24 @@ class VisualScriptRecorderPanel(QWidget):
         anchor = self._selected_anchor()
         if anchor is None:
             return
-        anchor.name = self._name.text().strip() or anchor.name
+        self._apply_anchor_name_edit()
         anchor.threshold = self._threshold.value()
         anchor.match_method = self._method.currentText()
         self._append_log(f"已更新锚点: {anchor.name}")
         self._refresh()
+
+    def _apply_anchor_name_edit(self) -> None:
+        if self._loading_anchor_fields:
+            return
+        anchor = self._selected_anchor()
+        if anchor is None:
+            return
+        new_name = self._name.text().strip()
+        if not new_name or new_name == anchor.name:
+            return
+        anchor.name = new_name
+        self._append_log(f"已更新锚点别名: {anchor.name}")
+        self._refresh_anchor_list_preserving_selection()
 
     def _replace_anchor_image(self) -> None:
         anchor = self._selected_anchor()
@@ -2749,6 +2764,22 @@ class VisualScriptRecorderPanel(QWidget):
         self._refresh_actions()
         self._select_anchor(self._anchor_list.currentRow())
 
+    def _refresh_anchor_list_preserving_selection(self) -> None:
+        selected = self._anchor_list.currentRow()
+        self._anchor_list.blockSignals(True)
+        self._anchor_list.clear()
+        for anchor in self._script.anchors:
+            label = f"{anchor.name}  ({anchor.match_method}, {anchor.threshold:.2f})"
+            if anchor.parent_anchor_id:
+                label = f"{label}  parent"
+            if anchor.window_process or anchor.window_title:
+                label = f"{label}  window"
+            self._anchor_list.addItem(label)
+        self._anchor_list.blockSignals(False)
+        if self._script.anchors:
+            self._anchor_list.setCurrentRow(max(0, min(selected, len(self._script.anchors) - 1)))
+        self._refresh_actions()
+
     def _refresh_actions(self) -> None:
         self._action_table.setColumnCount(8)
         self._action_table.setHorizontalHeaderLabels(
@@ -2813,11 +2844,13 @@ class VisualScriptRecorderPanel(QWidget):
         self._timeout_target.setValue((action.timeout_target_index or 0) + 1)
 
     def _select_anchor(self, row: int) -> None:
+        self._loading_anchor_fields = True
         anchor = self._anchor_by_row(row)
         if anchor is None:
             self._preview.set_preview_text("未选择锚点")
             self._name.clear()
             self._threshold.setValue(DEFAULT_THRESHOLD)
+            self._loading_anchor_fields = False
             return
         self._name.setText(anchor.name)
         self._threshold.setValue(anchor.threshold)
@@ -2826,8 +2859,10 @@ class VisualScriptRecorderPanel(QWidget):
         pixmap = QPixmap(str(image_path))
         if pixmap.isNull():
             self._preview.set_preview_text("图片无法预览")
+            self._loading_anchor_fields = False
             return
         self._preview.set_preview_pixmap(pixmap)
+        self._loading_anchor_fields = False
 
     def _selected_anchor(self) -> VisualAnchor | None:
         return self._anchor_by_row(self._anchor_list.currentRow())
