@@ -366,7 +366,76 @@ def save_script(script: VisualScript, path: str | Path) -> Path:
 
 
 def load_script(path: str | Path) -> VisualScript:
-    return VisualScript.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+    script = VisualScript.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+    sync_workflow_parameters(script)
+    return script
+
+
+def sync_workflow_parameters(script: VisualScript) -> None:
+    existing_ids = {parameter.id for parameter in script.parameters}
+    for parameter in _iter_workflow_parameters(script):
+        if parameter.id in existing_ids:
+            continue
+        script.parameters.append(parameter)
+        existing_ids.add(parameter.id)
+
+
+def _iter_workflow_parameters(script: VisualScript) -> list[RuntimeParameter]:
+    parameters: list[RuntimeParameter] = []
+    workflows = [script.workflow, *(subflow.workflow for subflow in script.subflows)]
+    for workflow in workflows:
+        parameters.extend(_top_level_workflow_parameters(workflow))
+        for node in workflow.get("nodes", []):
+            parameter = _parameter_from_workflow_node(node)
+            if parameter is not None:
+                parameters.append(parameter)
+    return parameters
+
+
+def _top_level_workflow_parameters(workflow: dict[str, Any]) -> list[RuntimeParameter]:
+    parameters: list[RuntimeParameter] = []
+    for item in workflow.get("parameters", []):
+        if isinstance(item, dict) and item.get("id"):
+            parameters.append(RuntimeParameter.from_dict(item))
+        elif isinstance(item, str) and item:
+            parameters.append(_default_workflow_parameter(item))
+    return parameters
+
+
+def _parameter_from_workflow_node(node: dict[str, Any]) -> RuntimeParameter | None:
+    source_type = str(node.get("source_type") or "")
+    if source_type != "parameter":
+        return None
+    parameter_id = str(node.get("source_name") or node.get("parameter_id") or "").strip()
+    if not parameter_id:
+        return None
+    node_kind = _workflow_node_kind(node)
+    if node_kind in {NODE_CONDITION, NODE_LOOP}:
+        operator = str(node.get("operator") or "truthy")
+        if operator in {"truthy", "falsy"}:
+            return RuntimeParameter(
+                id=parameter_id,
+                name=parameter_id,
+                type=PARAM_BOOL,
+                default=False,
+            )
+        if operator in {"greater_than", "less_than", "greater_or_equal", "less_or_equal"}:
+            return RuntimeParameter(
+                id=parameter_id,
+                name=parameter_id,
+                type=PARAM_NUMBER,
+                default=0,
+            )
+    return _default_workflow_parameter(parameter_id)
+
+
+def _default_workflow_parameter(parameter_id: str) -> RuntimeParameter:
+    return RuntimeParameter(
+        id=parameter_id,
+        name=parameter_id,
+        type=PARAM_STRING,
+        default="",
+    )
 
 
 def has_admin_privileges() -> bool:

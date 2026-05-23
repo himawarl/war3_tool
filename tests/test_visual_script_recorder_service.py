@@ -19,6 +19,7 @@ from war3_tool.tools.visual_script_recorder.service import (
     NODE_SUBFLOW,
     NODE_SWITCH,
     PARAM_BOOL,
+    PARAM_STRING,
     RECORDED_SUBFLOW_RANGES,
     TIMEOUT_RETRY_STEP,
     TIMEOUT_STOP,
@@ -134,6 +135,86 @@ def test_visual_script_json_round_trip(workspace_tmp_path: Path) -> None:
     assert loaded.variables["selected_item"] == "potion"
     assert loaded.subflows[0].id == "boss_flow"
     assert loaded.workflow["nodes"][0]["id"] == "action_1"
+
+
+def test_load_script_promotes_workflow_parameters(workspace_tmp_path: Path) -> None:
+    script = VisualScript(
+        workflow={
+            "nodes": [
+                {
+                    "id": "condition_1",
+                    "node_kind": NODE_CONDITION,
+                    "source_type": "parameter",
+                    "source_name": "enable_boss",
+                    "operator": "truthy",
+                },
+                {
+                    "id": "switch_1",
+                    "node_kind": NODE_SWITCH,
+                    "source_type": "parameter",
+                    "source_name": "preferred_item",
+                },
+            ],
+            "edges": [],
+        }
+    )
+
+    path = save_script(script, workspace_tmp_path / "workflow_params.war3vrec.json")
+    loaded = load_script(path)
+    parameters = {parameter.id: parameter for parameter in loaded.parameters}
+
+    assert parameters["enable_boss"].type == PARAM_BOOL
+    assert parameters["enable_boss"].default is False
+    assert parameters["preferred_item"].type == PARAM_STRING
+    assert parameters["preferred_item"].default == ""
+
+
+def test_loaded_workflow_parameter_can_use_chinese_name(workspace_tmp_path: Path) -> None:
+    script = VisualScript(
+        actions=[
+            RecordedAction(type="press_key", key="b"),
+            RecordedAction(type="press_key", key="n"),
+        ],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {
+                    "id": "boss_condition",
+                    "node_kind": NODE_CONDITION,
+                    "source_type": "parameter",
+                    "source_name": "是否打Boss",
+                    "operator": "truthy",
+                },
+                {"id": "boss_yes", "node_kind": NODE_ACTION, "action_index": 0},
+                {"id": "boss_no", "node_kind": NODE_ACTION, "action_index": 1},
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "boss_condition", "kind": "next"},
+                {"source": "boss_condition", "target": "boss_yes", "kind": "true"},
+                {"source": "boss_condition", "target": "boss_no", "kind": "false"},
+                {"source": "boss_yes", "target": "end_main", "kind": "success"},
+                {"source": "boss_no", "target": "end_main", "kind": "success"},
+            ],
+        },
+    )
+
+    path = save_script(script, workspace_tmp_path / "chinese_param.war3vrec.json")
+    loaded = load_script(path)
+    controller = _FakeInputController()
+
+    assert loaded.parameters[0].id == "是否打Boss"
+    assert loaded.parameters[0].name == "是否打Boss"
+
+    playback_script(
+        loaded,
+        project_dir=workspace_tmp_path,
+        input_controller=controller,
+        runtime_parameters={"是否打Boss": True},
+    )
+
+    assert controller.pressed == ["b"]
 
 
 def test_build_linear_workflow_uses_anchor_alias() -> None:

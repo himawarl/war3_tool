@@ -185,11 +185,20 @@ class ScriptRunnerPanel(QWidget):
         self._stop_button.clicked.connect(self._stop_running_script)
 
     def _default_work_dir(self) -> Path:
+        return Path.cwd() / "asserts" / "scripts"
+
+    def _legacy_default_work_dir(self) -> Path:
         return Path.cwd() / "assert" / "scripts"
 
     def _configured_work_dir(self) -> Path:
         raw_value = self._settings.value(WORK_DIR_SETTING_KEY, "")
-        return Path(str(raw_value)).expanduser() if raw_value else self._default_work_dir()
+        if not raw_value:
+            return self._default_work_dir()
+        path = Path(str(raw_value)).expanduser()
+        absolute_path = path if path.is_absolute() else Path.cwd() / path
+        if absolute_path == self._legacy_default_work_dir():
+            return self._default_work_dir()
+        return path
 
     def _selected_work_dir(self) -> Path:
         raw_value = self._work_dir_input.text().strip()

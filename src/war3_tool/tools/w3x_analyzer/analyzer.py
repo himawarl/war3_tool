@@ -17,7 +17,7 @@ from pathlib import Path
 MASK32 = 0xFFFFFFFF
 PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else PACKAGE_DIR.parent
-DEFAULT_OUTPUT_ROOT = PROJECT_DIR / "assert" / "w3x"
+DEFAULT_OUTPUT_ROOT = PROJECT_DIR / "asserts" / "w3x"
 EXPORT_MODES = ("all", "json", "csv", "extract")
 EXPORT_OUTPUTS = ("json", "csv", "extract")
 EXPORT_MODE_ALIASES = {
@@ -573,7 +573,7 @@ def parse_listfile(blob):
 def load_name_hints(paths):
     names = []
     for path in paths or []:
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+        with open(path, encoding="utf-8", errors="ignore") as f:
             names.extend(line.strip() for line in f if line.strip())
     return names
 

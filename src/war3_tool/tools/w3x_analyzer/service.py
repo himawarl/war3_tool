@@ -6,7 +6,7 @@ from pathlib import Path
 
 from war3_tool.tools.w3x_analyzer.analyzer import analyze_w3x, discover_w3x_files
 
-DEFAULT_OUTPUT_ROOT = Path.cwd() / "assert" / "w3x"
+DEFAULT_OUTPUT_ROOT = Path.cwd() / "asserts" / "w3x"
 MAP_SUFFIXES = {".w3x", ".w3m"}
 EXPORT_OUTPUTS = ("json", "csv", "extract")
 

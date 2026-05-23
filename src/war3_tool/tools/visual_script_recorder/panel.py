@@ -2892,13 +2892,20 @@ class VisualScriptRecorderPanel(QWidget):
         self._log_window.activateWindow()
 
     def _default_project_dir(self) -> Path:
+        return Path.cwd() / "asserts" / "scripts"
+
+    def _legacy_default_project_dir(self) -> Path:
         return Path.cwd() / "assert" / "scripts"
 
     def _configured_project_dir(self) -> Path:
         raw_value = self._settings.value(WORK_DIR_SETTING_KEY, "")
-        if raw_value:
-            return Path(str(raw_value)).expanduser()
-        return self._default_project_dir()
+        if not raw_value:
+            return self._default_project_dir()
+        path = Path(str(raw_value)).expanduser()
+        absolute_path = path if path.is_absolute() else Path.cwd() / path
+        if absolute_path == self._legacy_default_project_dir():
+            return self._default_project_dir()
+        return path
 
     def _selected_project_dir(self) -> Path:
         raw_value = self._project_dir_input.text().strip()

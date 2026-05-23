@@ -136,7 +136,7 @@ def main():
     args = parser.parse_args()
 
     map_path = Path(args.map)
-    out_dir = Path(args.out_dir) if args.out_dir else Path("assert") / "w3x" / map_path.stem / "lua_blocks"
+    out_dir = Path(args.out_dir) if args.out_dir else Path("asserts") / "w3x" / map_path.stem / "lua_blocks"
     summary = scan_lua_blocks(
         map_path,
         out_dir,
