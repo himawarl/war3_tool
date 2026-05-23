@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import queue
+import random
 import shutil
 import sys
 import threading
@@ -1193,6 +1194,7 @@ def playback_script(
     on_event: Callable[[dict[str, Any]], None] | None = None,
     dry_run: bool = False,
     runtime_parameters: dict[str, Any] | None = None,
+    click_jitter_px: int = 0,
 ) -> None:
     controller = input_controller or InputController()
     local_stop = stop_event or threading.Event()
@@ -1209,6 +1211,7 @@ def playback_script(
             runtime_parameters=runtime_parameters,
             on_event=on_event,
             run_kind="dry_run" if dry_run else "playback",
+            click_jitter_px=click_jitter_px,
         )
     finally:
         if stop_listener is not None:
@@ -1227,6 +1230,7 @@ def _execute_script(
     runtime_parameters: dict[str, Any] | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     run_kind: str = "playback",
+    click_jitter_px: int = 0,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     linear_workflow = build_linear_workflow(script)
     workflow_edited = bool(script.settings.get("workflow_edited", False)) or (
@@ -1250,6 +1254,7 @@ def _execute_script(
         "on_event": on_event,
         "coordinate_fallback_enabled": bool(script.settings.get("allow_coordinate_fallback", True))
         and not workflow_edited,
+        "click_jitter_px": max(0, int(click_jitter_px)),
     }
     anchors = {anchor.id: anchor for anchor in script.anchors}
     try:
@@ -1744,7 +1749,10 @@ def _perform_recorded_action(
                 )
                 _click_input_controller(
                     input_controller,
-                    fallback_point,
+                    _jitter_click_point(
+                        fallback_point,
+                        int(context.get("click_jitter_px", 0)),
+                    ),
                     action.button or "left",
                     settle_ms=_click_settle_ms(action.delay_ms, action_started_at),
                     stop_event=stop_event,
@@ -1781,7 +1789,11 @@ def _perform_recorded_action(
         )
         _click_input_controller(
             input_controller,
-            point,
+            _jitter_click_point(
+                point,
+                int(context.get("click_jitter_px", 0)),
+                bbox=_offset_bbox(match.bbox, frame.origin),
+            ),
             action.button or "left",
             settle_ms=_click_settle_ms(action.delay_ms, action_started_at),
             stop_event=stop_event,
@@ -2386,6 +2398,28 @@ def _click_settle_ms(delay_ms: int, action_started_at: float) -> int:
     if remaining_ms > 0:
         return remaining_ms
     return 100
+
+
+def _jitter_click_point(
+    point: tuple[int, int] | None,
+    radius_px: int,
+    *,
+    bbox: tuple[int, int, int, int] | None = None,
+) -> tuple[int, int] | None:
+    if point is None or radius_px <= 0:
+        return point
+    radius = int(radius_px)
+    if bbox is not None:
+        radius = min(radius, max(0, bbox[2] // 10), max(0, bbox[3] // 10))
+    if radius <= 0:
+        return point
+    x = point[0] + random.randint(-radius, radius)
+    y = point[1] + random.randint(-radius, radius)
+    if bbox is not None:
+        left, top, width, height = bbox
+        x = max(left, min(left + max(0, width - 1), x))
+        y = max(top, min(top + max(0, height - 1), y))
+    return (x, y)
 
 
 def _fallback_point_for_action(action: RecordedAction) -> tuple[int, int] | None:
