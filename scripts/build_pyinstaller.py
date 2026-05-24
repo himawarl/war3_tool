@@ -10,6 +10,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SPEC_FILE = PROJECT_ROOT / "packaging" / "pyinstaller" / "war3_tool.spec"
 TOOLS_DIR = PROJECT_ROOT / "src" / "war3_tool" / "tools"
 DIST_DIR = PROJECT_ROOT / "dist"
+KPRUN_DIST_DIR = Path("F:/kprun")
 WORK_DIR = PROJECT_ROOT / "build" / "pyinstaller"
 
 
@@ -67,6 +68,11 @@ def parse_args() -> argparse.Namespace:
         help="Do not ask PyInstaller to clean its temporary cache before building.",
     )
     parser.add_argument(
+        "--kprun",
+        action="store_true",
+        help=f"Shortcut for --dist-dir {KPRUN_DIST_DIR}.",
+    )
+    parser.add_argument(
         "--dist-dir",
         type=Path,
         default=DIST_DIR,
@@ -83,6 +89,9 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    if args.kprun:
+        args.dist_dir = KPRUN_DIST_DIR
+
     available_tool_ids = discover_tool_ids()
     selected_tool_ids = normalize_tool_ids(args.tools)
 
