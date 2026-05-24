@@ -7,6 +7,7 @@ import pytest
 
 from war3_tool.tools.visual_script_recorder.service import (
     CLICK_ANCHOR,
+    HOTKEY,
     KEY_DOWN,
     KEY_UP,
     KEYPRESS,
@@ -558,13 +559,14 @@ def test_playback_sends_keydown_keyup_and_keeps_keypress_alias(
             RecordedAction(type=KEY_DOWN, key="q"),
             RecordedAction(type=KEY_UP, key="q"),
             RecordedAction(type=KEY_UP, key="alt_l"),
+            RecordedAction(type=HOTKEY, keys=["ctrl_l", "s"]),
             RecordedAction(type=KEYPRESS, key="e"),
         ],
     )
 
     playback_script(script, project_dir=workspace_tmp_path, input_controller=controller)
 
-    assert controller.pressed == ["down:alt_l", "down:q", "up:q", "up:alt_l", "e"]
+    assert controller.pressed == ["down:alt_l", "down:q", "up:q", "up:alt_l", "ctrl_l+s", "e"]
 
 
 def test_playback_action_node_can_execute_grouped_actions(workspace_tmp_path: Path) -> None:
@@ -601,7 +603,7 @@ def test_playback_action_node_can_execute_grouped_actions(workspace_tmp_path: Pa
     assert controller.pressed == ["down:alt_l", "down:q", "up:q", "up:alt_l"]
 
 
-def test_recorder_captures_default_keyboard_actions_as_keydown_keyup(
+def test_recorder_collapses_modifier_combo_to_hotkey(
     workspace_tmp_path: Path,
 ) -> None:
     session = RecorderSession(workspace_tmp_path)
@@ -613,11 +615,88 @@ def test_recorder_captures_default_keyboard_actions_as_keydown_keyup(
     session._on_key_release(_CharKey("q"))
     session._on_key_release(_NamedKey("alt_l"))
 
+    assert [(action.type, action.keys) for action in session.script.actions] == [
+        (HOTKEY, ["alt_l", "q"]),
+    ]
+
+
+def test_recorder_collapses_hotkey_when_modifier_releases_first(
+    workspace_tmp_path: Path,
+) -> None:
+    session = RecorderSession(workspace_tmp_path)
+    session._started_at = time.monotonic()
+    session._last_action_at = session._started_at
+    captured_parent_markers = []
+    discarded_parent_markers = []
+
+    def capture_parent_marker() -> None:
+        captured_parent_markers.append(True)
+        session._pending_parent_anchor = VisualAnchor(
+            id="parent",
+            name="parent",
+            image_path="anchors/parent.png",
+            crop_size=(10, 10),
+            click_offset_ratio=(0.5, 0.5),
+        )
+
+    def discard_parent_marker() -> None:
+        discarded_parent_markers.append(True)
+        session._pending_parent_anchor = None
+
+    session.capture_parent_anchor_at_cursor = capture_parent_marker
+    session._discard_pending_parent_anchor = discard_parent_marker
+
+    session._on_key_press(_NamedKey("ctrl_l"))
+    session._on_key_press(_CharKey("s"))
+    session._on_key_release(_NamedKey("ctrl_l"))
+    session._on_key_release(_CharKey("s"))
+
+    assert [(action.type, action.keys) for action in session.script.actions] == [
+        (HOTKEY, ["ctrl_l", "s"]),
+    ]
+    assert captured_parent_markers == [True]
+    assert discarded_parent_markers == [True]
+
+
+def test_recorder_keeps_parent_marker_after_ctrl_tap(
+    workspace_tmp_path: Path,
+) -> None:
+    session = RecorderSession(workspace_tmp_path)
+    session._started_at = time.monotonic()
+    session._last_action_at = session._started_at
+    parent_anchor = VisualAnchor(
+        id="parent",
+        name="parent",
+        image_path="anchors/parent.png",
+        crop_size=(10, 10),
+        click_offset_ratio=(0.5, 0.5),
+    )
+
+    def capture_parent_marker() -> None:
+        session._pending_parent_anchor = parent_anchor
+
+    session.capture_parent_anchor_at_cursor = capture_parent_marker
+
+    session._on_key_press(_NamedKey("ctrl_l"))
+    session._on_key_release(_NamedKey("ctrl_l"))
+
+    assert session.script.actions == []
+    assert session._pending_parent_anchor is parent_anchor
+
+
+def test_recorder_keeps_single_key_as_keydown_keyup(
+    workspace_tmp_path: Path,
+) -> None:
+    session = RecorderSession(workspace_tmp_path)
+    session._started_at = time.monotonic()
+    session._last_action_at = session._started_at
+
+    session._on_key_press(_CharKey("q"))
+    session._on_key_release(_CharKey("q"))
+
     assert [(action.type, action.key) for action in session.script.actions] == [
-        (KEY_DOWN, "alt_l"),
         (KEY_DOWN, "q"),
         (KEY_UP, "q"),
-        (KEY_UP, "alt_l"),
     ]
 
 

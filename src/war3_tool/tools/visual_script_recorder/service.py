@@ -72,6 +72,7 @@ NODE_SWITCH = "switch"
 PARAM_BOOL = "bool"
 PARAM_STRING = "string"
 PARAM_NUMBER = "number"
+MODIFIER_KEYS = {"ctrl", "alt", "shift", "cmd", "win", "super"}
 
 
 class OptionalDependencyError(RuntimeError):
@@ -3235,7 +3236,8 @@ class RecorderSession:
             return
         if normalized == "ctrl":
             self.capture_parent_anchor_at_cursor()
-            return
+        elif "ctrl" in self._pressed_keys and self._pending_parent_anchor is not None:
+            self._discard_pending_parent_anchor()
         if normalized == "alt":
             now = time.monotonic()
             if now - self._last_alt_tap_at <= 0.45:
@@ -3262,6 +3264,7 @@ class RecorderSession:
         value = _key_to_string(key)
         normalized = _normalize_key_name(value)
         self._pressed_keys.discard(normalized)
+        captured_parent_marker = False
         with self._lock:
             keydown_value = self._recorded_key_downs.pop(normalized, None)
             if keydown_value is None:
@@ -3273,24 +3276,76 @@ class RecorderSession:
                     delay_ms=self._elapsed_since_last_action(),
                 )
             )
+            if normalized == "ctrl":
+                captured_parent_marker = self._remove_trailing_key_tap_locked("ctrl")
+            if not captured_parent_marker:
+                self._collapse_trailing_hotkey()
+        if captured_parent_marker:
+            _log(self.on_log, "Captured parent anchor marker: ctrl.")
+            return
         _log(self.on_log, f"Captured keyup: {keydown_value}")
         self._emit_change()
 
+    def _collapse_trailing_hotkey(self) -> None:
+        actions = self.script.actions
+        up_start = len(actions)
+        while up_start > 0 and actions[up_start - 1].type == KEY_UP:
+            up_start -= 1
+        if up_start == len(actions):
+            return
+        down_start = up_start
+        while down_start > 0 and actions[down_start - 1].type == KEY_DOWN:
+            down_start -= 1
+
+        down_actions = actions[down_start:up_start]
+        up_actions = actions[up_start:]
+        if len(down_actions) < 2 or len(down_actions) != len(up_actions):
+            return
+
+        down_keys = [action.key or "" for action in down_actions]
+        up_keys = [action.key or "" for action in up_actions]
+        if not all(down_keys) or not all(up_keys):
+            return
+
+        down_normalized = [_normalize_key_name(key) for key in down_keys]
+        up_normalized = [_normalize_key_name(key) for key in up_keys]
+        if sorted(down_normalized) != sorted(up_normalized):
+            return
+        if all(key in MODIFIER_KEYS for key in down_normalized):
+            return
+        if not any(key in MODIFIER_KEYS for key in down_normalized[:-1]):
+            return
+
+        actions[down_start:] = [
+            RecordedAction(
+                type=HOTKEY,
+                keys=down_keys,
+                delay_ms=down_actions[0].delay_ms,
+            )
+        ]
+        _log(self.on_log, f"Collapsed hotkey: {'+'.join(down_keys)}")
+
     def _remove_trailing_key_tap(self, normalized_key: str) -> None:
         with self._lock:
-            if len(self.script.actions) < 2:
-                return
-            key_down = self.script.actions[-2]
-            key_up = self.script.actions[-1]
-            if key_down.type != KEY_DOWN or key_up.type != KEY_UP:
-                return
-            if _normalize_key_name(key_down.key or "") != normalized_key:
-                return
-            if _normalize_key_name(key_up.key or "") != normalized_key:
-                return
-            del self.script.actions[-2:]
+            removed = self._remove_trailing_key_tap_locked(normalized_key)
+        if not removed:
+            return
         _log(self.on_log, f"Removed {normalized_key} marker tap from recorded actions.")
         self._emit_change()
+
+    def _remove_trailing_key_tap_locked(self, normalized_key: str) -> bool:
+        if len(self.script.actions) < 2:
+            return False
+        key_down = self.script.actions[-2]
+        key_up = self.script.actions[-1]
+        if key_down.type != KEY_DOWN or key_up.type != KEY_UP:
+            return False
+        if _normalize_key_name(key_down.key or "") != normalized_key:
+            return False
+        if _normalize_key_name(key_up.key or "") != normalized_key:
+            return False
+        del self.script.actions[-2:]
+        return True
 
     def _toggle_recorded_subflow(self) -> None:
         with self._lock:
@@ -3545,6 +3600,10 @@ def _normalize_key_name(raw_value: str) -> str:
         "alt_r": "alt",
         "shift_l": "shift",
         "shift_r": "shift",
+        "cmd_l": "cmd",
+        "cmd_r": "cmd",
+        "win_l": "win",
+        "win_r": "win",
     }
     return aliases.get(value, value)
 
