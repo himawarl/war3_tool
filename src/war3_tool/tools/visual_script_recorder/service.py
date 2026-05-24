@@ -3694,10 +3694,6 @@ class RecorderSession:
                     self._pending_parent_anchor = None
                 self.script.anchors.append(anchor)
                 self.script.actions.append(action)
-                anchors = {item.id: item for item in self.script.anchors}
-                previous_action = (
-                    self.script.actions[-2] if len(self.script.actions) >= 2 else None
-                )
             parent_note = " with parent anchor" if anchor.parent_anchor_id else ""
             window_note = f" in {anchor.window_process}" if anchor.window_process else ""
             _log(
@@ -3705,20 +3701,6 @@ class RecorderSession:
                 f"Captured anchor ({source}): {anchor.name} at ({x}, {y})"
                 f"{parent_note}{window_note}",
             )
-            if previous_action is None or previous_action.type != MOVE_ANCHOR:
-                self._verify_click_anchor_after_hover_exit(
-                    anchor,
-                    anchors,
-                    (x, y),
-                    screen,
-                    window_info,
-                )
-            else:
-                _log(
-                    self.on_log,
-                    "Skipped hover-state verification because an Insert move step "
-                    "prepares this click.",
-                )
             self._emit_change()
         except Exception as exc:  # noqa: BLE001 - recorders must not crash input hooks.
             _log(self.on_log, f"Click capture failed: {exc}")
