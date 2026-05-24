@@ -1,10 +1,13 @@
 import shutil
+import sys
 import time
+import types
 import uuid
 from pathlib import Path
 
 import pytest
 
+from war3_tool.tools.visual_script_recorder import service as recorder_service
 from war3_tool.tools.visual_script_recorder.service import (
     CLICK_ANCHOR,
     HOTKEY,
@@ -12,6 +15,7 @@ from war3_tool.tools.visual_script_recorder.service import (
     KEY_UP,
     KEYPRESS,
     MATCH_TEMPLATE,
+    MOVE_ANCHOR,
     NODE_ACTION,
     NODE_CONDITION,
     NODE_END,
@@ -32,10 +36,13 @@ from war3_tool.tools.visual_script_recorder.service import (
     ScreenFrame,
     VisualAnchor,
     VisualScript,
+    WindowInfo,
     WorkflowSubflow,
+    _hover_exit_point,
     build_linear_workflow,
     click_point_from_match,
     crop_around_point,
+    crop_centered_around_point,
     dry_run_script,
     load_script,
     match_orb,
@@ -79,6 +86,15 @@ def test_visual_script_json_round_trip(workspace_tmp_path: Path) -> None:
                 delay_ms=120,
                 timeout_policy=TIMEOUT_RETRY_STEP,
                 timeout_target_index=0,
+                post_checks=[
+                    {
+                        "id": "success",
+                        "name": "Success",
+                        "anchor_id": "a1",
+                        "edge": "success",
+                    }
+                ],
+                move_offset_ratio=(0.4, 0.6),
                 fallback_screen_point=(320, 240),
                 fallback_window_ratio=(0.25, 0.75),
                 fallback_window_title="Warcraft III",
@@ -128,6 +144,8 @@ def test_visual_script_json_round_trip(workspace_tmp_path: Path) -> None:
     assert loaded.actions[0].type == CLICK_ANCHOR
     assert loaded.actions[0].timeout_policy == TIMEOUT_RETRY_STEP
     assert loaded.actions[0].timeout_target_index == 0
+    assert loaded.actions[0].post_checks[0]["anchor_id"] == "a1"
+    assert loaded.actions[0].move_offset_ratio == (0.4, 0.6)
     assert loaded.actions[0].fallback_screen_point == (320, 240)
     assert loaded.actions[0].fallback_window_ratio == (0.25, 0.75)
     assert loaded.actions[0].fallback_window_title == "Warcraft III"
@@ -312,6 +330,33 @@ def test_crop_around_point_returns_relative_click_ratio() -> None:
     assert ratio == (0.5, 0.5)
 
 
+def test_crop_centered_around_point_pads_edges_to_keep_cursor_centered() -> None:
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    image = np.full((20, 20, 3), 255, dtype=np.uint8)
+
+    crop, ratio = crop_centered_around_point(image, (2, 3), (10, 10))
+
+    assert crop.shape[:2] == (10, 10)
+    assert ratio == (0.5, 0.5)
+    assert crop[0, 0].tolist() == [0, 0, 0]
+    assert crop[5, 5].tolist() == [255, 255, 255]
+
+
+def test_hover_exit_point_picks_far_window_corner() -> None:
+    np = pytest.importorskip("numpy")
+    frame = ScreenFrame(np.zeros((100, 100, 3), dtype=np.uint8), origin=(10, 20))
+    window = WindowInfo(
+        title="Warcraft III",
+        class_name="War3Class",
+        process_name="war3.exe",
+        process_id=123,
+        rect=(10, 20, 110, 120),
+    )
+
+    assert _hover_exit_point((20, 30), frame, window) == (98, 108)
+
+
 def test_template_matching_finds_target() -> None:
     np = pytest.importorskip("numpy")
     cv2 = pytest.importorskip("cv2")
@@ -456,6 +501,50 @@ def test_dry_run_resolves_child_anchor_inside_parent_anchor(workspace_tmp_path: 
     assert results[0]["click_point"] == (128, 104)
 
 
+def test_playback_move_anchor_moves_to_recorded_offset(workspace_tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir()
+    template = np.zeros((40, 40, 3), dtype=np.uint8)
+    template[:] = (30, 80, 120)
+    cv2.rectangle(template, (4, 4), (35, 35), (220, 220, 40), 2)
+    cv2.circle(template, (20, 20), 5, (255, 255, 255), -1)
+    cv2.imwrite(str(anchors_dir / "move.png"), template)
+    screen = np.zeros((100, 100, 3), dtype=np.uint8)
+    screen[30:70, 20:60] = template
+    controller = _FakeInputController()
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="move",
+                name="Move",
+                image_path="anchors/move.png",
+                crop_size=(40, 40),
+                click_offset_ratio=(0.5, 0.5),
+                match_method=MATCH_TEMPLATE,
+                threshold=0.9,
+            )
+        ],
+        actions=[
+            RecordedAction(
+                type=MOVE_ANCHOR,
+                anchor_id="move",
+                move_offset_ratio=(0.75, 0.25),
+            )
+        ],
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        screen_provider=lambda: ScreenFrame(screen, origin=(100, 200)),
+        input_controller=controller,
+    )
+
+    assert controller.pressed == ["move@(150, 240)"]
+
+
 class _FakeInputController:
     def __init__(self) -> None:
         self.pressed: list[str] = []
@@ -474,6 +563,9 @@ class _FakeInputController:
 
     def click(self, point: tuple[int, int], button: str = "left") -> None:
         self.pressed.append(f"{button}@{point}")
+
+    def move_to(self, point: tuple[int, int]) -> None:
+        self.pressed.append(f"move@{point}")
 
     def scroll(self, amount: int) -> None:
         self.pressed.append(f"scroll:{amount}")
@@ -684,6 +776,158 @@ def test_recorder_keeps_parent_marker_after_ctrl_tap(
     assert session._pending_parent_anchor is parent_anchor
 
 
+def test_recorder_shift_tap_captures_post_check_without_key_actions(
+    workspace_tmp_path: Path,
+) -> None:
+    session = RecorderSession(workspace_tmp_path)
+    session._started_at = time.monotonic()
+    session._last_action_at = session._started_at
+    captured_post_checks = []
+
+    def capture_post_check() -> None:
+        captured_post_checks.append(True)
+
+    session.capture_post_check_at_cursor = capture_post_check
+
+    session._on_key_press(_NamedKey("shift_l"))
+    session._on_key_release(_NamedKey("shift_l"))
+
+    assert session.script.actions == []
+    assert captured_post_checks == [True]
+
+
+def test_recorder_shift_combo_stays_hotkey(
+    workspace_tmp_path: Path,
+) -> None:
+    session = RecorderSession(workspace_tmp_path)
+    session._started_at = time.monotonic()
+    session._last_action_at = session._started_at
+    captured_post_checks = []
+
+    def capture_post_check() -> None:
+        captured_post_checks.append(True)
+
+    session.capture_post_check_at_cursor = capture_post_check
+
+    session._on_key_press(_NamedKey("shift_l"))
+    session._on_key_press(_CharKey("a"))
+    session._on_key_release(_CharKey("a"))
+    session._on_key_release(_NamedKey("shift_l"))
+
+    assert [(action.type, action.keys) for action in session.script.actions] == [
+        (HOTKEY, ["shift_l", "a"]),
+    ]
+    assert captured_post_checks == []
+
+
+def test_recorder_insert_tap_captures_move_anchor_without_key_actions(
+    workspace_tmp_path: Path,
+) -> None:
+    session = RecorderSession(workspace_tmp_path)
+    session._started_at = time.monotonic()
+    session._last_action_at = session._started_at
+    captured_moves = []
+
+    def capture_move_anchor() -> None:
+        captured_moves.append(True)
+
+    session.capture_move_anchor_at_cursor = capture_move_anchor
+
+    session._on_key_press(_NamedKey("insert"))
+    session._on_key_release(_NamedKey("insert"))
+
+    assert session.script.actions == []
+    assert captured_moves == [True]
+
+
+def test_recorder_insert_pair_records_move_anchor_with_offset(
+    workspace_tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    session = RecorderSession(workspace_tmp_path, crop_size=20)
+    session._started_at = time.monotonic()
+    session._last_action_at = session._started_at
+    y_grid, x_grid = np.indices((160, 160))
+    screen_image = np.stack(
+        [
+            (x_grid * 3 + y_grid) % 255,
+            (x_grid + y_grid * 2) % 255,
+            (x_grid * 5 + y_grid * 7) % 255,
+        ],
+        axis=2,
+    ).astype("uint8")
+    cv2.circle(screen_image, (50, 50), 7, (255, 255, 255), -1)
+
+    class FakeMouseController:
+        def __init__(self) -> None:
+            self.positions = [(50, 50), (70, 62)]
+
+        @property
+        def position(self) -> tuple[int, int]:
+            return self.positions.pop(0)
+
+    controller = FakeMouseController()
+    fake_mouse = types.SimpleNamespace(Controller=lambda: controller)
+    fake_pynput = types.SimpleNamespace(mouse=fake_mouse)
+    monkeypatch.setitem(sys.modules, "pynput", fake_pynput)
+    monkeypatch.setattr(recorder_service, "foreground_window_info", lambda: None)
+    monkeypatch.setattr(
+        recorder_service,
+        "capture_screen",
+        lambda: ScreenFrame(screen_image.copy()),
+    )
+
+    session.capture_move_anchor_at_cursor()
+    session.capture_move_anchor_at_cursor()
+
+    assert session._pending_move_anchor is None
+    assert len(session.script.anchors) == 1
+    assert len(session.script.actions) == 1
+    action = session.script.actions[0]
+    assert action.type == MOVE_ANCHOR
+    assert action.anchor_id == session.script.anchors[0].id
+    assert action.move_offset_ratio == pytest.approx((0.75, 0.65))
+    assert action.fallback_screen_point == (70, 62)
+
+
+def test_mouse_click_uses_pre_click_snapshot_for_anchor_capture(
+    workspace_tmp_path: Path,
+) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    session = RecorderSession(workspace_tmp_path)
+    session._started_at = time.monotonic()
+    session._last_action_at = session._started_at
+    before = np.zeros((20, 20, 3), dtype=np.uint8)
+    before[:] = (10, 20, 30)
+
+    def pre_click_frame(_x: int, _y: int) -> tuple[ScreenFrame, None]:
+        return ScreenFrame(before), None
+
+    session._capture_frame_at_point = pre_click_frame
+
+    session._capture_mouse_click(10, 10, "left", source="test")
+    item = session._capture_queue.get_nowait()
+    assert item is not None
+    x, y, button, source, screen, window_info = item
+    session.capture_click_at(
+        x,
+        y,
+        button,
+        source=source,
+        screen=screen,
+        window_info=window_info,
+    )
+
+    anchor = session.script.anchors[0]
+    image = cv2.imread(str(workspace_tmp_path / anchor.image_path))
+
+    assert image is not None
+    assert image[0, 0].tolist() == [10, 20, 30]
+
+
 def test_recorder_keeps_single_key_as_keydown_keyup(
     workspace_tmp_path: Path,
 ) -> None:
@@ -848,6 +1092,323 @@ def test_edited_workflow_does_not_use_coordinate_fallback(
     )
 
     assert controller.pressed == ["x"]
+
+
+def test_click_post_check_retries_once_before_success(workspace_tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir(exist_ok=True)
+    click_template = np.full((8, 8, 3), (20, 40, 220), dtype=np.uint8)
+    after_template = np.full((8, 8, 3), (20, 220, 40), dtype=np.uint8)
+    cv2.imwrite(str(anchors_dir / "click.png"), click_template)
+    cv2.imwrite(str(anchors_dir / "after.png"), after_template)
+    controller = _FakeInputController()
+
+    def screen_provider() -> ScreenFrame:
+        screen = np.zeros((64, 64, 3), dtype=np.uint8)
+        screen[10:18, 10:18] = click_template
+        if len([item for item in controller.pressed if item.startswith("left@")]) >= 2:
+            screen[40:48, 40:48] = after_template
+        return ScreenFrame(screen)
+
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="click",
+                name="Click",
+                image_path="anchors/click.png",
+                crop_size=(8, 8),
+                click_offset_ratio=(0.5, 0.5),
+                threshold=0.99,
+                match_method=MATCH_TEMPLATE,
+            ),
+            VisualAnchor(
+                id="after",
+                name="After",
+                image_path="anchors/after.png",
+                crop_size=(8, 8),
+                click_offset_ratio=(0.5, 0.5),
+                threshold=0.99,
+                match_method=MATCH_TEMPLATE,
+            ),
+        ],
+        actions=[
+            RecordedAction(
+                type=CLICK_ANCHOR,
+                anchor_id="click",
+                button="left",
+                timeout_ms=10,
+                retry_ms=1,
+                post_checks=[
+                    {
+                        "id": "success",
+                        "anchor_id": "after",
+                        "edge": "success",
+                        "timeout_ms": 10,
+                        "retry_ms": 1,
+                    }
+                ],
+            )
+        ],
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        screen_provider=screen_provider,
+        input_controller=controller,
+    )
+
+    assert [item for item in controller.pressed if item.startswith("left@")] == [
+        "left@(14, 14)",
+        "left@(14, 14)",
+    ]
+
+
+def test_click_post_check_custom_edge_without_graph_edge_falls_back_to_success(
+    workspace_tmp_path: Path,
+) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir(exist_ok=True)
+    click_template = np.full((8, 8, 3), (20, 40, 220), dtype=np.uint8)
+    after_template = np.full((8, 8, 3), (20, 220, 40), dtype=np.uint8)
+    cv2.imwrite(str(anchors_dir / "click.png"), click_template)
+    cv2.imwrite(str(anchors_dir / "after.png"), after_template)
+    controller = _FakeInputController()
+
+    def screen_provider() -> ScreenFrame:
+        screen = np.zeros((64, 64, 3), dtype=np.uint8)
+        screen[10:18, 10:18] = click_template
+        screen[40:48, 40:48] = after_template
+        return ScreenFrame(screen)
+
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="click",
+                name="Click",
+                image_path="anchors/click.png",
+                crop_size=(8, 8),
+                click_offset_ratio=(0.5, 0.5),
+                threshold=0.99,
+                match_method=MATCH_TEMPLATE,
+            ),
+            VisualAnchor(
+                id="after",
+                name="After",
+                image_path="anchors/after.png",
+                crop_size=(8, 8),
+                click_offset_ratio=(0.5, 0.5),
+                threshold=0.99,
+                match_method=MATCH_TEMPLATE,
+            ),
+        ],
+        actions=[
+            RecordedAction(
+                type=CLICK_ANCHOR,
+                anchor_id="click",
+                button="left",
+                timeout_ms=10,
+                retry_ms=1,
+                post_checks=[
+                    {
+                        "id": "post_1",
+                        "anchor_id": "after",
+                        "edge": "post_1",
+                        "timeout_ms": 10,
+                        "retry_ms": 1,
+                    }
+                ],
+            ),
+            RecordedAction(type="press_key", key="s"),
+        ],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {"id": "try_click", "node_kind": NODE_ACTION, "action_index": 0},
+                {"id": "success_action", "node_kind": NODE_ACTION, "action_index": 1},
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "try_click", "kind": "next"},
+                {"source": "try_click", "target": "success_action", "kind": "success"},
+                {"source": "success_action", "target": "end_main", "kind": "success"},
+            ],
+        },
+        settings={"workflow_edited": True},
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        screen_provider=screen_provider,
+        input_controller=controller,
+    )
+
+    assert controller.pressed == ["left@(14, 14)", "s"]
+
+
+def test_click_post_check_unmatched_branch_after_single_retry(
+    workspace_tmp_path: Path,
+) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir(exist_ok=True)
+    click_template = np.full((8, 8, 3), (20, 40, 220), dtype=np.uint8)
+    after_template = np.full((8, 8, 3), (20, 220, 40), dtype=np.uint8)
+    cv2.imwrite(str(anchors_dir / "click.png"), click_template)
+    cv2.imwrite(str(anchors_dir / "after.png"), after_template)
+    controller = _FakeInputController()
+
+    def screen_provider() -> ScreenFrame:
+        screen = np.zeros((64, 64, 3), dtype=np.uint8)
+        screen[10:18, 10:18] = click_template
+        return ScreenFrame(screen)
+
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="click",
+                name="Click",
+                image_path="anchors/click.png",
+                crop_size=(8, 8),
+                click_offset_ratio=(0.5, 0.5),
+                threshold=0.99,
+                match_method=MATCH_TEMPLATE,
+            ),
+            VisualAnchor(
+                id="after",
+                name="After",
+                image_path="anchors/after.png",
+                crop_size=(8, 8),
+                click_offset_ratio=(0.5, 0.5),
+                threshold=0.99,
+                match_method=MATCH_TEMPLATE,
+            ),
+        ],
+        actions=[
+            RecordedAction(
+                type=CLICK_ANCHOR,
+                anchor_id="click",
+                button="left",
+                timeout_ms=10,
+                retry_ms=1,
+                post_checks=[
+                    {
+                        "id": "success",
+                        "anchor_id": "after",
+                        "edge": "success",
+                        "timeout_ms": 10,
+                        "retry_ms": 1,
+                    }
+                ],
+            ),
+            RecordedAction(type="press_key", key="x"),
+        ],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {"id": "try_click", "node_kind": NODE_ACTION, "action_index": 0},
+                {"id": "after_failed", "node_kind": NODE_ACTION, "action_index": 1},
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "try_click", "kind": "next"},
+                {"source": "try_click", "target": "end_main", "kind": "success"},
+                {"source": "try_click", "target": "after_failed", "kind": "post_unmatched"},
+                {"source": "after_failed", "target": "end_main", "kind": "success"},
+            ],
+        },
+        settings={"workflow_edited": True},
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        screen_provider=screen_provider,
+        input_controller=controller,
+    )
+
+    assert [item for item in controller.pressed if item.startswith("left@")] == [
+        "left@(14, 14)",
+        "left@(14, 14)",
+    ]
+    assert controller.pressed[-1] == "x"
+
+
+def test_click_without_post_check_does_not_retry_or_branch_post_unmatched(
+    workspace_tmp_path: Path,
+) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir(exist_ok=True)
+    click_template = np.full((8, 8, 3), (20, 40, 220), dtype=np.uint8)
+    cv2.imwrite(str(anchors_dir / "click.png"), click_template)
+    controller = _FakeInputController()
+
+    def screen_provider() -> ScreenFrame:
+        screen = np.zeros((64, 64, 3), dtype=np.uint8)
+        screen[10:18, 10:18] = click_template
+        return ScreenFrame(screen)
+
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="click",
+                name="Click",
+                image_path="anchors/click.png",
+                crop_size=(8, 8),
+                click_offset_ratio=(0.5, 0.5),
+                threshold=0.99,
+                match_method=MATCH_TEMPLATE,
+            ),
+        ],
+        actions=[
+            RecordedAction(
+                type=CLICK_ANCHOR,
+                anchor_id="click",
+                button="left",
+                timeout_ms=10,
+                retry_ms=1,
+            ),
+            RecordedAction(type="press_key", key="x"),
+        ],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {"id": "try_click", "node_kind": NODE_ACTION, "action_index": 0},
+                {"id": "after_failed", "node_kind": NODE_ACTION, "action_index": 1},
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "try_click", "kind": "next"},
+                {"source": "try_click", "target": "end_main", "kind": "success"},
+                {"source": "try_click", "target": "after_failed", "kind": "post_unmatched"},
+                {"source": "after_failed", "target": "end_main", "kind": "success"},
+            ],
+        },
+        settings={"workflow_edited": True},
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        screen_provider=screen_provider,
+        input_controller=controller,
+    )
+
+    assert [item for item in controller.pressed if item.startswith("left@")] == [
+        "left@(14, 14)",
+    ]
+    assert "x" not in controller.pressed
 
 
 def test_click_delay_subtracts_recognition_time(workspace_tmp_path: Path) -> None:
@@ -1305,6 +1866,29 @@ def test_validate_visual_script_detects_missing_image_anchor() -> None:
     issues = validate_visual_script(script)
 
     assert any("missing anchor" in issue.lower() for issue in issues)
+
+
+def test_validate_visual_script_detects_missing_post_check_anchor() -> None:
+    script = VisualScript(
+        actions=[
+            RecordedAction(
+                type=CLICK_ANCHOR,
+                anchor_id="click",
+                post_checks=[
+                    {
+                        "id": "success",
+                        "name": "Success",
+                        "anchor_id": "after_success",
+                        "edge": "success",
+                    }
+                ],
+            )
+        ],
+    )
+
+    issues = validate_visual_script(script)
+
+    assert any("post-check references missing anchor" in issue for issue in issues)
 
 
 def test_dry_run_emits_anchor_events(workspace_tmp_path: Path) -> None:

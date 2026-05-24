@@ -19,6 +19,8 @@ DEFAULT_CROP_SIZE = 96
 DEFAULT_THRESHOLD = 0.82
 DEFAULT_TIMEOUT_MS = 2000
 DEFAULT_RETRY_MS = 100
+HOVER_VERIFY_DELAY_MS = 120
+INSERT_MOVE_CROP_MULTIPLIER = 4
 DEFAULT_SETTINGS = {
     "stop_hotkey": "esc",
     "default_timeout_ms": DEFAULT_TIMEOUT_MS,
@@ -34,6 +36,7 @@ KEYPRESS = "keypress"
 KEY_DOWN = "keydown"
 KEY_UP = "keyup"
 HOTKEY = "hotkey"
+MOVE_ANCHOR = "move_anchor"
 WAIT = "wait"
 WAIT_IMAGE = "wait_image"
 SCROLL = "scroll"
@@ -52,6 +55,7 @@ EDGE_FALSE = "false"
 EDGE_FOUND = "found"
 EDGE_NOT_FOUND = "not_found"
 EDGE_DONE = "done"
+EDGE_POST_UNMATCHED = "post_unmatched"
 
 MATCH_TEMPLATE = "template"
 MATCH_ORB = "orb"
@@ -189,7 +193,9 @@ class RecordedAction:
     button: str | None = None
     key: str | None = None
     keys: list[str] = field(default_factory=list)
+    post_checks: list[dict[str, Any]] = field(default_factory=list)
     amount: int | None = None
+    move_offset_ratio: tuple[float, float] | None = None
     fallback_screen_point: tuple[int, int] | None = None
     fallback_window_ratio: tuple[float, float] | None = None
     fallback_window_title: str = ""
@@ -203,7 +209,10 @@ class RecordedAction:
                 continue
             if key == "delay_ms" and value == 0:
                 continue
-            if key in {"fallback_screen_point", "fallback_window_ratio"} and value is not None:
+            if (
+                key in {"move_offset_ratio", "fallback_screen_point", "fallback_window_ratio"}
+                and value is not None
+            ):
                 data[key] = list(value)
                 continue
             if key.startswith("fallback_window_") and value == "":
@@ -224,7 +233,11 @@ class RecordedAction:
             button=data.get("button"),
             key=data.get("key"),
             keys=list(data.get("keys", [])),
+            post_checks=[
+                dict(item) for item in data.get("post_checks", []) if isinstance(item, dict)
+            ],
             amount=data.get("amount"),
+            move_offset_ratio=_optional_float_pair(data.get("move_offset_ratio")),
             fallback_screen_point=_optional_int_pair(data.get("fallback_screen_point")),
             fallback_window_ratio=_optional_float_pair(data.get("fallback_window_ratio")),
             fallback_window_title=str(data.get("fallback_window_title") or ""),
@@ -668,6 +681,14 @@ def validate_visual_script(script: VisualScript) -> list[str]:
                 f"Anchor '{anchor.name}' references missing parent anchor "
                 f"'{anchor.parent_anchor_id}'."
             )
+    for index, action in enumerate(script.actions):
+        for post_check in action.post_checks:
+            post_anchor_id = str(post_check.get("anchor_id") or "")
+            if post_anchor_id and post_anchor_id not in anchor_id_set:
+                issues.append(
+                    f"Action {index + 1} post-check references missing anchor "
+                    f"'{post_anchor_id}'."
+                )
 
     subflow_ids = [subflow.id for subflow in script.subflows]
     if len(set(subflow_ids)) != len(subflow_ids):
@@ -713,7 +734,10 @@ def action_label(
     prefix = f"{index + 1}. {action.type}"
     if action.anchor_id:
         anchor_name = anchor_display_name(action.anchor_id, anchors)
-        return f"{prefix}: {anchor_name}"
+        suffix = f" (+{len(action.post_checks)} post)" if action.post_checks else ""
+        if action.type == MOVE_ANCHOR and action.move_offset_ratio is not None:
+            suffix = f" -> {action.move_offset_ratio[0]:.2f}, {action.move_offset_ratio[1]:.2f}"
+        return f"{prefix}: {anchor_name}{suffix}"
     if action.key:
         return f"{prefix}: {action.key}"
     if action.keys:
@@ -756,10 +780,14 @@ def create_anchor_from_screenshot(
     match_method: str = MATCH_TEMPLATE_ORB,
     parent_anchor_id: str | None = None,
     window_info: WindowInfo | None = None,
+    center_on_point: bool = False,
 ) -> VisualAnchor:
     cv2 = _require_cv2()
     width, height = _normalize_size(crop_size)
-    crop, offset_ratio = crop_around_point(image, click_point, (width, height))
+    if center_on_point:
+        crop, offset_ratio = crop_centered_around_point(image, click_point, (width, height))
+    else:
+        crop, offset_ratio = crop_around_point(image, click_point, (width, height))
     anchor_id = uuid.uuid4().hex[:10]
     anchor_name = name or f"anchor_{anchor_id}"
     target_dir = Path(anchor_dir)
@@ -801,6 +829,48 @@ def crop_around_point(
     offset_ratio = (
         _clamp((int(x) - left) / actual_width, 0.0, 1.0),
         _clamp((int(y) - top) / actual_height, 0.0, 1.0),
+    )
+    return crop, offset_ratio
+
+
+def crop_centered_around_point(
+    image: Any,
+    click_point: tuple[int, int],
+    crop_size: tuple[int, int],
+) -> tuple[Any, tuple[float, float]]:
+    cv2 = _require_cv2()
+    x, y = click_point
+    crop_width, crop_height = crop_size
+    image_height, image_width = image.shape[:2]
+    left = int(x) - crop_width // 2
+    top = int(y) - crop_height // 2
+    right = left + crop_width
+    bottom = top + crop_height
+
+    source_left = max(0, left)
+    source_top = max(0, top)
+    source_right = min(image_width, right)
+    source_bottom = min(image_height, bottom)
+    crop = image[source_top:source_bottom, source_left:source_right].copy()
+
+    pad_left = source_left - left
+    pad_top = source_top - top
+    pad_right = right - source_right
+    pad_bottom = bottom - source_bottom
+    if pad_left or pad_top or pad_right or pad_bottom:
+        crop = cv2.copyMakeBorder(
+            crop,
+            pad_top,
+            pad_bottom,
+            pad_left,
+            pad_right,
+            cv2.BORDER_CONSTANT,
+            value=(0, 0, 0),
+        )
+
+    offset_ratio = (
+        _clamp((int(x) - left) / max(1, crop_width), 0.0, 1.0),
+        _clamp((int(y) - top) / max(1, crop_height), 0.0, 1.0),
     )
     return crop, offset_ratio
 
@@ -983,6 +1053,33 @@ def _window_click_ratio(point: tuple[int, int], window: WindowInfo) -> tuple[flo
     width = max(1, right - left)
     height = max(1, bottom - top)
     return (_clamp((x - left) / width, 0.0, 1.0), _clamp((y - top) / height, 0.0, 1.0))
+
+
+def _hover_exit_point(
+    point: tuple[int, int],
+    frame: ScreenFrame,
+    window: WindowInfo | None,
+) -> tuple[int, int]:
+    margin = 12
+    if window is not None:
+        left, top, right, bottom = window.rect
+    else:
+        image_height, image_width = frame.image.shape[:2]
+        left = frame.origin[0]
+        top = frame.origin[1]
+        right = left + image_width
+        bottom = top + image_height
+    candidates = [
+        (left + margin, top + margin),
+        (max(left + margin, right - margin), top + margin),
+        (left + margin, max(top + margin, bottom - margin)),
+        (max(left + margin, right - margin), max(top + margin, bottom - margin)),
+    ]
+    return max(
+        candidates,
+        key=lambda candidate: (candidate[0] - point[0]) ** 2
+        + (candidate[1] - point[1]) ** 2,
+    )
 
 
 def _anchor_window_matches(anchor: VisualAnchor, window: WindowInfo | None) -> bool:
@@ -1673,10 +1770,13 @@ def _execute_action_node(
     for action_index in action_indices:
         if action_index < 0 or action_index >= len(script.actions):
             raise PlaybackError(f"Workflow action node references invalid index: {action_index}")
-    for action_index in action_indices:
+    retry_counts: dict[int, int] = {}
+    action_position = 0
+    while action_position < len(action_indices):
+        action_index = action_indices[action_position]
         action = script.actions[action_index]
         try:
-            _perform_recorded_action(
+            branch = _perform_recorded_action(
                 action,
                 action_index=action_index,
                 anchors=anchors,
@@ -1688,7 +1788,43 @@ def _execute_action_node(
                 dry_run=dry_run,
                 context=context,
             )
+            if branch is None or branch == EDGE_SUCCESS:
+                action_position += 1
+                continue
+            if branch == EDGE_POST_UNMATCHED:
+                retries = retry_counts.get(action_index, 0)
+                if retries < 1:
+                    retry_counts[action_index] = retries + 1
+                    _log(
+                        on_log,
+                        f"{action_index + 1}: post-check unmatched, retrying once.",
+                    )
+                    continue
+            target = _workflow_first_target(edge_index, node["id"], branch)
+            if target is not None:
+                return target
+            if branch == EDGE_POST_UNMATCHED:
+                target = _workflow_first_target(edge_index, node["id"], EDGE_TIMEOUT)
+                if target is not None:
+                    return target
+                raise PlaybackTimeoutError(
+                    f"Action {action_index + 1} post-checks did not match after retry."
+                )
+            return _workflow_next_target(edge_index, node["id"], EDGE_SUCCESS, EDGE_NEXT)
         except PlaybackTimeoutError as exc:
+            policy = _normalize_timeout_policy(action.timeout_policy)
+            has_timeout_edge = bool(edge_index.get(node["id"], {}).get(EDGE_TIMEOUT))
+            if not has_timeout_edge and policy == TIMEOUT_NEXT:
+                action_position += 1
+                continue
+            target_index = action.timeout_target_index
+            if (
+                not has_timeout_edge
+                and policy == TIMEOUT_RETRY_STEP
+                and target_index in action_indices
+            ):
+                action_position = action_indices.index(target_index)
+                continue
             timeout_target = _workflow_timeout_target(node["id"], action, script, edge_index)
             if timeout_target is None:
                 raise exc
@@ -1719,7 +1855,7 @@ def _perform_recorded_action(
     on_log: Callable[[str], None] | None,
     dry_run: bool,
     context: dict[str, Any],
-) -> None:
+) -> str | None:
     step_number = action_index + 1
     action_started_at = time.monotonic()
     if action.delay_ms > 0 and not dry_run and action.type != CLICK_ANCHOR:
@@ -1727,34 +1863,34 @@ def _perform_recorded_action(
     if action.type == WAIT:
         if not dry_run:
             _sleep_ms(action.timeout_ms, stop_event)
-        return
+        return None
     if action.type in {PRESS_KEY, KEYPRESS} and action.key:
         _log(on_log, f"{step_number}: press {action.key}")
         if not dry_run:
             input_controller.press_key(action.key)
-        return
+        return None
     if action.type == KEY_DOWN and action.key:
         _log(on_log, f"{step_number}: keydown {action.key}")
         if not dry_run:
             input_controller.key_down(action.key)
-        return
+        return None
     if action.type == KEY_UP and action.key:
         _log(on_log, f"{step_number}: keyup {action.key}")
         if not dry_run:
             input_controller.key_up(action.key)
-        return
+        return None
     if action.type == HOTKEY and action.keys:
         _log(on_log, f"{step_number}: hotkey {'+'.join(action.keys)}")
         if not dry_run:
             input_controller.hotkey(action.keys)
-        return
+        return None
     if action.type == SCROLL:
         amount = int(action.amount or 0)
         _log(on_log, f"{step_number}: scroll {amount}")
         if not dry_run:
             input_controller.scroll(amount)
-        return
-    if action.type not in {CLICK_ANCHOR, WAIT_IMAGE}:
+        return None
+    if action.type not in {CLICK_ANCHOR, MOVE_ANCHOR, WAIT_IMAGE}:
         raise PlaybackError(f"Unsupported action type: {action.type}")
     if action.anchor_id is None or action.anchor_id not in anchors:
         raise PlaybackError(f"Action {step_number} references a missing anchor.")
@@ -1776,21 +1912,36 @@ def _perform_recorded_action(
             match=match,
             frame_origin=frame.origin,
         )
+        target_point = (
+            _move_point_from_match(match, action)
+            if action.type == MOVE_ANCHOR
+            else match.click_point
+        )
         result = {
             "index": action_index,
             "type": action.type,
             "ok": match.found,
             "confidence": match.confidence,
             "method": match.method,
-            "click_point": _add_points(match.click_point, frame.origin)
-            if match.click_point is not None
+            "click_point": _add_points(target_point, frame.origin)
+            if target_point is not None
             else None,
             "message": match.message,
         }
         context["results"].append(result)
         if not match.found:
             raise PlaybackTimeoutError(f"Anchor not found during dry run: {anchor.name}")
-        return
+        return _evaluate_post_checks(
+            action,
+            action_index=action_index,
+            anchors=anchors,
+            project_dir=project_dir,
+            screen_provider=screen_provider,
+            stop_event=stop_event,
+            on_log=on_log,
+            context=context,
+            dry_run=True,
+        )
     try:
         match, frame = _wait_for_anchor(
             anchor,
@@ -1828,7 +1979,17 @@ def _perform_recorded_action(
                     stop_event=stop_event,
                 )
                 _log(on_log, f"{step_number}: fallback click sent")
-                return
+                return _evaluate_post_checks(
+                    action,
+                    action_index=action_index,
+                    anchors=anchors,
+                    project_dir=project_dir,
+                    screen_provider=screen_provider,
+                    stop_event=stop_event,
+                    on_log=on_log,
+                    context=context,
+                    dry_run=False,
+                )
         _emit_anchor_event(
             context,
             anchor=anchor,
@@ -1851,6 +2012,16 @@ def _perform_recorded_action(
         frame_origin=frame.origin,
     )
     _log(on_log, f"{step_number}: found anchor at {point}")
+    if action.type == MOVE_ANCHOR:
+        move_point = _add_points(_move_point_from_match(match, action), frame.origin)
+        if move_point is None:
+            raise PlaybackError(f"Action {step_number} move target point is missing.")
+        _log(on_log, f"{step_number}: move mouse to {move_point}")
+        move_to = getattr(input_controller, "move_to", None)
+        if not callable(move_to):
+            raise PlaybackError("Input controller does not support mouse movement.")
+        move_to(move_point)
+        return None
     if action.type == CLICK_ANCHOR:
         _log(
             on_log,
@@ -1869,6 +2040,94 @@ def _perform_recorded_action(
             stop_event=stop_event,
         )
         _log(on_log, f"{step_number}: click sent")
+        return _evaluate_post_checks(
+            action,
+            action_index=action_index,
+            anchors=anchors,
+            project_dir=project_dir,
+            screen_provider=screen_provider,
+            stop_event=stop_event,
+            on_log=on_log,
+            context=context,
+            dry_run=False,
+        )
+    return None
+
+
+def _evaluate_post_checks(
+    action: RecordedAction,
+    *,
+    action_index: int,
+    anchors: dict[str, VisualAnchor],
+    project_dir: str | Path | None,
+    screen_provider: Callable[[], ScreenFrame],
+    stop_event: threading.Event,
+    on_log: Callable[[str], None] | None,
+    context: dict[str, Any],
+    dry_run: bool,
+) -> str | None:
+    if action.type != CLICK_ANCHOR or not action.post_checks:
+        return None
+    for post_check in action.post_checks:
+        anchor_id = str(post_check.get("anchor_id") or "")
+        anchor = anchors.get(anchor_id)
+        if anchor is None:
+            raise PlaybackError(f"Post-check references a missing anchor: {anchor_id}")
+        timeout_ms = int(post_check.get("timeout_ms", action.timeout_ms))
+        retry_ms = int(post_check.get("retry_ms", action.retry_ms))
+        try:
+            if dry_run:
+                frame = screen_provider()
+                match = match_anchor_with_parent(
+                    frame.image,
+                    anchor,
+                    anchors,
+                    project_dir=project_dir,
+                )
+                if not match.found:
+                    raise PlaybackTimeoutError(
+                        f"Post-check not matched: {anchor.name}. {match.message}",
+                        frame=frame,
+                        match=match,
+                        anchor_id=anchor.id,
+                        anchor_name=anchor.name,
+                    )
+            else:
+                match, frame = _wait_for_anchor(
+                    anchor,
+                    anchors,
+                    timeout_ms,
+                    retry_ms,
+                    screen_provider,
+                    project_dir,
+                    stop_event,
+                )
+        except PlaybackTimeoutError as exc:
+            _emit_anchor_event(
+                context,
+                anchor=anchor,
+                action_index=action_index,
+                action_type="post_check",
+                ok=False,
+                match=exc.match,
+                frame_origin=exc.frame.origin if exc.frame is not None else (0, 0),
+                message=str(exc),
+            )
+            continue
+        _emit_anchor_event(
+            context,
+            anchor=anchor,
+            action_index=action_index,
+            action_type="post_check",
+            ok=True,
+            match=match,
+            frame_origin=frame.origin,
+        )
+        edge = str(post_check.get("edge") or post_check.get("id") or EDGE_SUCCESS)
+        _log(on_log, f"{action_index + 1}: post-check matched {anchor.name}, edge {edge}")
+        return edge
+    _log(on_log, f"{action_index + 1}: no post-check matched")
+    return EDGE_POST_UNMATCHED
 
 
 def _evaluate_condition_node(node: dict[str, Any], context: dict[str, Any]) -> bool:
@@ -2130,6 +2389,19 @@ def _workflow_next_target(
     return None
 
 
+def _workflow_first_target(
+    edge_index: dict[str, dict[str, list[str]]],
+    source_id: str,
+    *preferred_kinds: str,
+) -> str | None:
+    kinds = edge_index.get(source_id, {})
+    for kind in preferred_kinds:
+        targets = kinds.get(kind)
+        if targets:
+            return targets[0]
+    return None
+
+
 def _resolve_runtime_parameters(
     parameters: list[RuntimeParameter],
     runtime_values: dict[str, Any] | None,
@@ -2378,6 +2650,9 @@ class _DryRunInputController:
     def click(self, point: tuple[int, int], button: str = "left") -> None:
         return None
 
+    def move_to(self, point: tuple[int, int]) -> None:
+        return None
+
     def scroll(self, amount: int) -> None:
         return None
 
@@ -2492,6 +2767,18 @@ def _jitter_click_point(
     return (x, y)
 
 
+def _move_point_from_match(match: MatchResult, action: RecordedAction) -> tuple[int, int] | None:
+    ratio = action.move_offset_ratio
+    if ratio is None or match.bbox is None:
+        return match.click_point
+    left, top, width, height = match.bbox
+    ratio_x, ratio_y = ratio
+    return (
+        round(left + max(1, width) * ratio_x),
+        round(top + max(1, height) * ratio_y),
+    )
+
+
 def _fallback_point_for_action(action: RecordedAction) -> tuple[int, int] | None:
     if action.fallback_window_ratio is not None:
         window = find_window_for_action(action)
@@ -2569,7 +2856,9 @@ class RecorderSession:
         self._raw_input_thread_id: int | None = None
         self._raw_input_window: int | None = None
         self._raw_input_wnd_proc: Any | None = None
-        self._capture_queue: queue.Queue[tuple[int, int, str, str] | None] = queue.Queue()
+        self._capture_queue: queue.Queue[
+            tuple[int, int, str, str, ScreenFrame | None, WindowInfo | None] | None
+        ] = queue.Queue()
         self._capture_worker: threading.Thread | None = None
         self._started_at = 0.0
         self._last_action_at = 0.0
@@ -2581,6 +2870,9 @@ class RecorderSession:
         self._active_subflow_start_index: int | None = None
         self._active_subflow_id: str | None = None
         self._pending_parent_anchor: VisualAnchor | None = None
+        self._pending_move_anchor: tuple[
+            VisualAnchor, ScreenFrame, WindowInfo | None, tuple[int, int]
+        ] | None = None
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -2662,7 +2954,13 @@ class RecorderSession:
             return
         if self._is_duplicate_click(x, y):
             return
-        self._capture_queue.put((x, y, button, source))
+        screen: ScreenFrame | None = None
+        window_info: WindowInfo | None = None
+        try:
+            screen, window_info = self._capture_frame_at_point(x, y)
+        except Exception as exc:  # noqa: BLE001 - fall back to worker-time capture.
+            _log(self.on_log, f"Pre-click capture failed, falling back to queued capture: {exc}")
+        self._capture_queue.put((x, y, button, source, screen, window_info))
 
     def _is_duplicate_click(self, x: int, y: int) -> bool:
         now = time.monotonic()
@@ -3089,7 +3387,7 @@ class RecorderSession:
             raise OptionalDependencyError("pynput is required for cursor capture.") from exc
         x, y = mouse.Controller().position
         _log(self.on_log, f"Hotkey capture at cursor: ({int(x)}, {int(y)}).")
-        self._capture_queue.put((int(x), int(y), button, "hotkey"))
+        self._capture_queue.put((int(x), int(y), button, "hotkey", None, None))
 
     def capture_parent_anchor_at_cursor(self) -> None:
         try:
@@ -3118,6 +3416,7 @@ class RecorderSession:
                 crop_size=self.crop_size * 2,
                 name=f"parent_{len(self.script.anchors) + 1}",
                 window_info=window_info,
+                center_on_point=True,
             )
             anchor.image_path = f"anchors/{anchor.image_path}"
             with self._lock:
@@ -3130,6 +3429,167 @@ class RecorderSession:
             )
         except Exception as exc:  # noqa: BLE001 - recorders must not crash keyboard hooks.
             _log(self.on_log, f"Parent anchor capture failed: {exc}")
+
+    def capture_post_check_at_cursor(self) -> None:
+        action_index = self._last_click_action_index()
+        if action_index is None:
+            _log(self.on_log, "Post-check capture ignored because there is no previous click.")
+            return
+        try:
+            from pynput import mouse
+        except ImportError as exc:
+            raise OptionalDependencyError("pynput is required for post-check capture.") from exc
+        x, y = mouse.Controller().position
+        if self._is_ignored_point(int(x), int(y)):
+            _log(
+                self.on_log,
+                f"Ignored post-check capture inside recorder control window: ({x}, {y}).",
+            )
+            return
+        try:
+            window_info = foreground_window_info()
+            if window_info is not None and _point_in_window((int(x), int(y)), window_info):
+                screen = capture_window(window_info)
+            else:
+                window_info = None
+                screen = capture_screen()
+            relative_point = (int(x) - screen.origin[0], int(y) - screen.origin[1])
+            anchor = create_anchor_from_screenshot(
+                screen.image,
+                relative_point,
+                self.anchor_dir,
+                crop_size=self.crop_size,
+                name=f"after_{len(self.script.anchors) + 1}",
+                window_info=window_info,
+                center_on_point=True,
+            )
+            anchor.image_path = f"anchors/{anchor.image_path}"
+            with self._lock:
+                action = self.script.actions[action_index]
+                check_index = len(action.post_checks) + 1
+                check_id = f"post_{check_index}"
+                action.post_checks.append(
+                    {
+                        "id": check_id,
+                        "name": anchor.name,
+                        "anchor_id": anchor.id,
+                        "edge": EDGE_SUCCESS,
+                    }
+                )
+                self.script.anchors.append(anchor)
+            _log(
+                self.on_log,
+                f"Captured post-check by Shift at ({int(x)}, {int(y)}) "
+                f"for action {action_index + 1}.",
+            )
+            self._emit_change()
+        except Exception as exc:  # noqa: BLE001 - recorders must not crash keyboard hooks.
+            _log(self.on_log, f"Post-check capture failed: {exc}")
+
+    def capture_move_anchor_at_cursor(self) -> None:
+        try:
+            from pynput import mouse
+        except ImportError as exc:
+            raise OptionalDependencyError("pynput is required for move-anchor capture.") from exc
+        x, y = mouse.Controller().position
+        point = (int(x), int(y))
+        if self._is_ignored_point(*point):
+            _log(
+                self.on_log,
+                f"Ignored move-anchor capture inside recorder control window: {point}.",
+            )
+            return
+        try:
+            screen, window_info = self._capture_frame_at_point(*point)
+            with self._lock:
+                pending = self._pending_move_anchor
+            if pending is None:
+                relative_point = (point[0] - screen.origin[0], point[1] - screen.origin[1])
+                anchor = create_anchor_from_screenshot(
+                    screen.image,
+                    relative_point,
+                    self.anchor_dir,
+                    crop_size=self.crop_size * INSERT_MOVE_CROP_MULTIPLIER,
+                    name=f"move_{len(self.script.anchors) + 1}",
+                    window_info=window_info,
+                    center_on_point=True,
+                )
+                anchor.image_path = f"anchors/{anchor.image_path}"
+                with self._lock:
+                    self._discard_pending_move_anchor_locked()
+                    self._pending_move_anchor = (anchor, screen, window_info, point)
+                _log(
+                    self.on_log,
+                    f"Captured move start by Insert at {point}; press Insert again after moving.",
+                )
+                return
+
+            anchor, _start_screen, start_window_info, start_point = pending
+            if not _anchor_window_matches(anchor, window_info):
+                _log(
+                    self.on_log,
+                    "Move-anchor capture failed because the active window changed; "
+                    "the first Insert marker is still pending.",
+                )
+                return
+            anchors = {anchor.id: anchor}
+            match = match_anchor_with_parent(
+                screen.image,
+                anchor,
+                anchors,
+                project_dir=self.project_dir,
+            )
+            if not match.found or match.bbox is None:
+                _log(
+                    self.on_log,
+                    "Move-anchor capture failed because the first Insert image was not found; "
+                    "the first Insert marker is still pending.",
+                )
+                return
+            left, top, width, height = match.bbox
+            relative_target = (point[0] - screen.origin[0], point[1] - screen.origin[1])
+            move_offset_ratio = (
+                _clamp((relative_target[0] - left) / max(1, width), 0.0, 1.0),
+                _clamp((relative_target[1] - top) / max(1, height), 0.0, 1.0),
+            )
+            action = RecordedAction(
+                type=MOVE_ANCHOR,
+                anchor_id=anchor.id,
+                delay_ms=self._elapsed_since_last_action(),
+                move_offset_ratio=move_offset_ratio,
+                fallback_screen_point=point,
+                fallback_window_ratio=_window_click_ratio(point, start_window_info)
+                if start_window_info is not None
+                else None,
+                fallback_window_title=start_window_info.title
+                if start_window_info is not None
+                else "",
+                fallback_window_class=start_window_info.class_name
+                if start_window_info is not None
+                else "",
+                fallback_window_process=start_window_info.process_name
+                if start_window_info is not None
+                else "",
+            )
+            with self._lock:
+                self.script.anchors.append(anchor)
+                self.script.actions.append(action)
+                self._pending_move_anchor = None
+            _log(
+                self.on_log,
+                f"Captured move by Insert from {start_point} to {point} "
+                f"({move_offset_ratio[0]:.2f}, {move_offset_ratio[1]:.2f}).",
+            )
+            self._emit_change()
+        except Exception as exc:  # noqa: BLE001 - recorders must not crash keyboard hooks.
+            _log(self.on_log, f"Move-anchor capture failed: {exc}")
+
+    def _last_click_action_index(self) -> int | None:
+        with self._lock:
+            for index in range(len(self.script.actions) - 1, -1, -1):
+                if self.script.actions[index].type == CLICK_ANCHOR:
+                    return index
+        return None
 
     def _discard_pending_parent_anchor(self) -> None:
         with self._lock:
@@ -3145,15 +3605,39 @@ class RecorderSession:
         except OSError:
             return
 
+    def _discard_pending_move_anchor_locked(self) -> None:
+        pending = self._pending_move_anchor
+        self._pending_move_anchor = None
+        if pending is None:
+            return
+        anchor = pending[0]
+        try:
+            resolve_anchor_image_path(anchor, self.project_dir).unlink(missing_ok=True)
+        except OSError:
+            return
+
     def _process_capture_queue(self) -> None:
         while True:
             item = self._capture_queue.get()
             if item is None:
                 self._capture_queue.task_done()
                 return
-            x, y, button, source = item
-            self.capture_click_at(x, y, button, source=source)
+            x, y, button, source, screen, window_info = item
+            self.capture_click_at(
+                x,
+                y,
+                button,
+                source=source,
+                screen=screen,
+                window_info=window_info,
+            )
             self._capture_queue.task_done()
+
+    def _capture_frame_at_point(self, x: int, y: int) -> tuple[ScreenFrame, WindowInfo | None]:
+        window_info = foreground_window_info()
+        if window_info is not None and _point_in_window((int(x), int(y)), window_info):
+            return capture_window(window_info), window_info
+        return capture_screen(), None
 
     def capture_click_at(
         self,
@@ -3162,17 +3646,15 @@ class RecorderSession:
         button: str = "left",
         *,
         source: str = "manual",
+        screen: ScreenFrame | None = None,
+        window_info: WindowInfo | None = None,
     ) -> None:
         if self._is_ignored_point(x, y):
             _log(self.on_log, f"Ignored capture inside recorder control window: ({x}, {y}).")
             return
         try:
-            window_info = foreground_window_info()
-            if window_info is not None and _point_in_window((x, y), window_info):
-                screen = capture_window(window_info)
-            else:
-                window_info = None
-                screen = capture_screen()
+            if screen is None:
+                screen, window_info = self._capture_frame_at_point(x, y)
             relative_point = (x - screen.origin[0], y - screen.origin[1])
             parent_anchor = self._pending_parent_anchor
             parent_anchor_id = parent_anchor.id if parent_anchor is not None else None
@@ -3212,6 +3694,10 @@ class RecorderSession:
                     self._pending_parent_anchor = None
                 self.script.anchors.append(anchor)
                 self.script.actions.append(action)
+                anchors = {item.id: item for item in self.script.anchors}
+                previous_action = (
+                    self.script.actions[-2] if len(self.script.actions) >= 2 else None
+                )
             parent_note = " with parent anchor" if anchor.parent_anchor_id else ""
             window_note = f" in {anchor.window_process}" if anchor.window_process else ""
             _log(
@@ -3219,9 +3705,65 @@ class RecorderSession:
                 f"Captured anchor ({source}): {anchor.name} at ({x}, {y})"
                 f"{parent_note}{window_note}",
             )
+            if previous_action is None or previous_action.type != MOVE_ANCHOR:
+                self._verify_click_anchor_after_hover_exit(
+                    anchor,
+                    anchors,
+                    (x, y),
+                    screen,
+                    window_info,
+                )
+            else:
+                _log(
+                    self.on_log,
+                    "Skipped hover-state verification because an Insert move step "
+                    "prepares this click.",
+                )
             self._emit_change()
         except Exception as exc:  # noqa: BLE001 - recorders must not crash input hooks.
             _log(self.on_log, f"Click capture failed: {exc}")
+
+    def _verify_click_anchor_after_hover_exit(
+        self,
+        anchor: VisualAnchor,
+        anchors: dict[str, VisualAnchor],
+        point: tuple[int, int],
+        original_frame: ScreenFrame,
+        window_info: WindowInfo | None,
+    ) -> None:
+        try:
+            from pynput import mouse
+        except ImportError:
+            return
+        controller = mouse.Controller()
+        original_position = controller.position
+        away_point = _hover_exit_point(point, original_frame, window_info)
+        try:
+            controller.position = away_point
+            time.sleep(HOVER_VERIFY_DELAY_MS / 1000)
+            frame = capture_window(window_info) if window_info is not None else capture_screen()
+            match = match_anchor_with_parent(
+                frame.image,
+                anchor,
+                anchors,
+                project_dir=self.project_dir,
+            )
+        except Exception as exc:  # noqa: BLE001 - this is only a recording-time diagnostic.
+            _log(self.on_log, f"Hover-state verification skipped: {exc}")
+            return
+        finally:
+            try:
+                controller.position = original_position
+            except Exception:
+                pass
+        if match.found:
+            return
+        _log(
+            self.on_log,
+            "录制校验失败: 当前点击锚点在鼠标移开后无法识别，"
+            "可能录到了 hover/点击后的状态；线性回放可能依赖坐标兜底，"
+            "编辑流程图后建议重新截取稳定区域或设置 parent。",
+        )
 
     def _on_key_press(self, key: Any) -> None:
         value = _key_to_string(key)
@@ -3265,6 +3807,7 @@ class RecorderSession:
         normalized = _normalize_key_name(value)
         self._pressed_keys.discard(normalized)
         captured_parent_marker = False
+        capture_move_anchor = False
         with self._lock:
             keydown_value = self._recorded_key_downs.pop(normalized, None)
             if keydown_value is None:
@@ -3278,10 +3821,25 @@ class RecorderSession:
             )
             if normalized == "ctrl":
                 captured_parent_marker = self._remove_trailing_key_tap_locked("ctrl")
+            if normalized == "shift" and self._remove_trailing_key_tap_locked("shift"):
+                captured_parent_marker = False
+                capture_post_check = True
+            elif normalized == "insert" and self._remove_trailing_key_tap_locked("insert"):
+                captured_parent_marker = False
+                capture_post_check = False
+                capture_move_anchor = True
+            else:
+                capture_post_check = False
             if not captured_parent_marker:
                 self._collapse_trailing_hotkey()
         if captured_parent_marker:
             _log(self.on_log, "Captured parent anchor marker: ctrl.")
+            return
+        if capture_post_check:
+            self.capture_post_check_at_cursor()
+            return
+        if capture_move_anchor:
+            self.capture_move_anchor_at_cursor()
             return
         _log(self.on_log, f"Captured keyup: {keydown_value}")
         self._emit_change()
