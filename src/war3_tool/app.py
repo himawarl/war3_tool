@@ -6,12 +6,14 @@ from importlib import resources
 from pathlib import Path
 from tempfile import gettempdir
 
-from PySide6.QtCore import QLockFile
+from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from war3_tool.core.config import config
 from war3_tool.core.logging import configure_logging
 from war3_tool.core.registry import discover_tools
+from war3_tool.core.telemetry import UsageTelemetryClient, UsageTelemetryService
 from war3_tool.core.theme import ThemeManager
 from war3_tool.ui.main_window import MainWindow
 
@@ -61,6 +63,19 @@ def main() -> int:
 
     theme_manager = ThemeManager(app)
     theme_manager.apply()
+
+    telemetry_service = UsageTelemetryService(
+        UsageTelemetryClient(config.telemetry_server_base_url),
+    )
+    telemetry_service.start()
+    app.aboutToQuit.connect(telemetry_service.stop)
+
+    telemetry_timer = QTimer(app)
+    telemetry_timer.setInterval(config.telemetry_heartbeat_interval_ms)
+    telemetry_timer.timeout.connect(telemetry_service.heartbeat)
+    telemetry_timer.start()
+    app.telemetry_service = telemetry_service
+    app.telemetry_timer = telemetry_timer
 
     window = MainWindow(discover_tools(), theme_manager)
     window.setWindowIcon(app_icon)
