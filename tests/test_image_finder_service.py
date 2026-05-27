@@ -1,0 +1,155 @@
+from __future__ import annotations
+
+from datetime import date
+
+import cv2
+import numpy as np
+
+from war3_tool.tools.image_finder.service import (
+    ImageFindStepConfig,
+    draw_match_preview,
+    ensure_template_image_dir,
+    find_template,
+    image_find_step_to_toml,
+    increment_template_name,
+    load_image_find_step,
+    next_template_image_name,
+    offset_match,
+    read_image,
+    sanitize_template_name,
+    save_image_find_step,
+    unique_template_image_path,
+    write_image,
+)
+
+
+def _pattern_template() -> np.ndarray:
+    image = np.zeros((24, 36, 3), dtype=np.uint8)
+    cv2.rectangle(image, (2, 2), (33, 21), (40, 180, 220), -1)
+    cv2.circle(image, (12, 12), 6, (255, 255, 255), -1)
+    cv2.line(image, (24, 4), (32, 20), (0, 0, 255), 2)
+    return image
+
+
+def test_find_template_locates_exact_match() -> None:
+    source = np.zeros((100, 140, 3), dtype=np.uint8)
+    template = _pattern_template()
+    source[41:65, 73:109] = template
+
+    match = find_template(source, template, threshold=0.95)
+
+    assert match.found
+    assert match.confidence > 0.99
+    assert match.bbox == (73, 41, 36, 24)
+    assert match.center == (91, 53)
+
+
+def test_read_and_write_image_support_chinese_paths(tmp_path) -> None:
+    path = tmp_path / "金色塔罗牌.png"
+    source = _pattern_template()
+
+    write_image(path, source)
+    loaded = read_image(path)
+
+    assert loaded.shape == source.shape
+
+
+def test_offset_match_moves_bbox_and_center() -> None:
+    source = np.zeros((100, 140, 3), dtype=np.uint8)
+    template = _pattern_template()
+    source[10:34, 20:56] = template
+    match = find_template(source, template, threshold=0.95)
+
+    shifted = offset_match(match, (100, 200))
+
+    assert shifted.bbox == (120, 210, 36, 24)
+    assert shifted.center == (138, 222)
+
+
+def test_draw_match_preview_marks_found_area() -> None:
+    source = np.zeros((100, 140, 3), dtype=np.uint8)
+    template = _pattern_template()
+    source[41:65, 73:109] = template
+    match = find_template(source, template, threshold=0.95)
+
+    preview = draw_match_preview(source, match)
+
+    assert preview.shape == source.shape
+    assert np.any(preview[:, :, 2] > source[:, :, 2])
+
+
+def test_template_image_dir_is_prepared(tmp_path) -> None:
+    target = ensure_template_image_dir(tmp_path)
+
+    assert target == tmp_path / "asserts" / "template_images"
+    assert target.is_dir()
+
+
+def test_next_template_image_name_uses_daily_sequence(tmp_path) -> None:
+    template_dir = ensure_template_image_dir(tmp_path)
+    (template_dir / "template_20260527_001.png").write_bytes(b"old")
+    (template_dir / "template_20260527_003.png").write_bytes(b"old")
+
+    name = next_template_image_name(template_dir, today=date(2026, 5, 27))
+
+    assert name == "template_20260527_004"
+
+
+def test_next_template_image_name_increments_previous_name() -> None:
+    assert increment_template_name("难度49_009") == "难度49_010"
+    assert next_template_image_name(".", previous_name="难度49") == "难度49_2"
+
+
+def test_unique_template_image_path_sanitizes_and_avoids_overwrite(tmp_path) -> None:
+    template_dir = ensure_template_image_dir(tmp_path)
+    (template_dir / "bad_name.png").write_bytes(b"old")
+
+    path = unique_template_image_path(template_dir, "bad:name")
+
+    assert sanitize_template_name("bad:name") == "bad_name"
+    assert path == template_dir / "bad_name_2.png"
+
+
+def test_image_find_step_toml_keeps_only_reusable_non_default_values() -> None:
+    text = image_find_step_to_toml(
+        ImageFindStepConfig(
+            template="F:/templates/难度49.png",
+            region="30.00%,40.00%,50.00%,20.00%",
+        )
+    )
+
+    assert text == (
+        'template = "难度49.png"\n'
+        'region = "30.00%,40.00%,50.00%,20.00%"\n'
+    )
+
+
+def test_image_find_step_toml_writes_non_default_options(tmp_path) -> None:
+    path = save_image_find_step(
+        tmp_path / "step.toml",
+        ImageFindStepConfig(
+            template="target.png",
+            threshold=0.92,
+            loop_count=3,
+            interval_ms=250,
+            min_scale=0.9,
+            max_scale=1.1,
+            scale_step=0.02,
+        ),
+    )
+
+    assert path.read_text(encoding="utf-8") == (
+        'template = "target.png"\n'
+        "threshold = 0.92\n"
+        "loop_count = 3\n"
+        "interval_ms = 250\n"
+        "min_scale = 0.9\n"
+        "max_scale = 1.1\n"
+        "scale_step = 0.02\n"
+    )
+    loaded = load_image_find_step(path)
+
+    assert loaded.template == "target.png"
+    assert loaded.threshold == 0.92
+    assert loaded.loop_count == 3
+    assert loaded.interval_ms == 250

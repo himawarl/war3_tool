@@ -1,7 +1,7 @@
 # Agent Instructions
 
 ## Encoding
-- Edit and create files as UTF-8.
+- Edit and create files and write code  as UTF-8.
 
 ## Package Manager
 - Use `uv`.

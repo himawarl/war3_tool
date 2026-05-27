@@ -378,16 +378,26 @@ class MPQ:
         self.block_count = block_count
 
     def _parse_tables(self):
-        h_off = self.header_offset + self.hash_pos
+        h_off = self._table_offset(self.hash_pos)
         h_size = self.hash_count * self.HASH_ENTRY.size
-        b_off = self.header_offset + self.block_pos
+        b_off = self._table_offset(self.block_pos)
         b_size = self.block_count * self.BLOCK_ENTRY.size
+        if h_off + h_size > len(self.data):
+            raise ValueError("MPQ hash table outside archive")
+        if b_off + b_size > len(self.data):
+            raise ValueError("MPQ block table outside archive")
         h_data = decrypt_table(self.data[h_off:h_off + h_size], "(hash table)")
         b_data = decrypt_table(self.data[b_off:b_off + b_size], "(block table)")
         self.hash_table = [self.HASH_ENTRY.unpack_from(h_data, i * self.HASH_ENTRY.size)
                            for i in range(self.hash_count)]
         self.block_table = [self.BLOCK_ENTRY.unpack_from(b_data, i * self.BLOCK_ENTRY.size)
                             for i in range(self.block_count)]
+
+    def _table_offset(self, table_pos):
+        offset = self.header_offset + table_pos
+        if offset >= len(self.data):
+            offset = (self.header_offset + table_pos) & MASK32
+        return offset
 
     def find_block_index(self, name):
         h_a = mpq_hash(name, 0x100)
@@ -427,11 +437,18 @@ class MPQ:
                 return decompress_payload(raw, file_size, flags)
             return raw[:file_size]
 
+        if not compressed:
+            if encrypted:
+                raw = decrypt_dwords(raw, key)
+            return raw[:file_size]
+
         sector_count = (file_size + self.block_size - 1) // self.block_size
         if sector_count == 0:
             return b""
         table_len = (sector_count + 1) * 4
         offsets_blob = raw[:table_len]
+        if len(offsets_blob) < table_len:
+            return None
         if encrypted:
             offsets_blob = decrypt_dwords(offsets_blob, (key - 1) & MASK32)
         offsets = list(struct.unpack("<" + "I" * (sector_count + 1), offsets_blob))

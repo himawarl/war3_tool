@@ -14,16 +14,20 @@ from war3_tool.tools.visual_script_recorder.service import (
     KEY_DOWN,
     KEY_UP,
     KEYPRESS,
+    MATCH_OPENCV_TEMPLATE,
     MATCH_TEMPLATE,
     MOVE_ANCHOR,
     NODE_ACTION,
+    NODE_ACTIVATE_WINDOW,
     NODE_CONDITION,
     NODE_END,
+    NODE_LOOP,
     NODE_SET_VARIABLE,
     NODE_START,
     NODE_SUBFLOW,
     NODE_SWITCH,
     PARAM_BOOL,
+    PARAM_IMAGE,
     PARAM_STRING,
     RECORDED_SUBFLOW_RANGES,
     TIMEOUT_RETRY_STEP,
@@ -39,18 +43,24 @@ from war3_tool.tools.visual_script_recorder.service import (
     WindowInfo,
     WorkflowSubflow,
     _hover_exit_point,
+    action_label,
     build_linear_workflow,
     click_point_from_match,
     crop_around_point,
     crop_centered_around_point,
     dry_run_script,
     load_script,
+    match_anchor_with_parent,
+    match_opencv_template,
     match_orb,
     match_template,
     playback_script,
     point_in_regions,
     save_script,
+    search_region_ratio_from_rect,
+    search_region_ratio_to_rect,
     validate_visual_script,
+    workflow_for_template_import,
 )
 
 
@@ -74,6 +84,8 @@ def test_visual_script_json_round_trip(workspace_tmp_path: Path) -> None:
                 crop_size=(96, 80),
                 click_offset_ratio=(0.25, 0.75),
                 threshold=0.9,
+                parent_search_padding=(10, 20, 30, 40),
+                search_region_ratio=(0.1, 0.2, 0.3, 0.4),
                 window_title="Warcraft III",
                 window_class="War3Class",
                 window_process="war3.exe",
@@ -82,6 +94,7 @@ def test_visual_script_json_round_trip(workspace_tmp_path: Path) -> None:
         actions=[
             RecordedAction(
                 type=CLICK_ANCHOR,
+                name="Create Room",
                 anchor_id="a1",
                 delay_ms=120,
                 timeout_policy=TIMEOUT_RETRY_STEP,
@@ -108,13 +121,19 @@ def test_visual_script_json_round_trip(workspace_tmp_path: Path) -> None:
                 name="Enable Boss",
                 type=PARAM_BOOL,
                 default=True,
-            )
+            ),
+            RuntimeParameter(
+                id="target_image",
+                name="Target Image",
+                type=PARAM_IMAGE,
+                default="anchors/target.png",
+            ),
         ],
         parameter_presets=[
             RuntimeParameterPreset(
                 id="boss_on",
                 name="Boss On",
-                values={"enable_boss": True},
+                values={"enable_boss": True, "target_image": "anchors/target_alt.png"},
             )
         ],
         variables={"selected_item": "potion"},
@@ -126,10 +145,23 @@ def test_visual_script_json_round_trip(workspace_tmp_path: Path) -> None:
                     "entry": "sub_start",
                     "nodes": [{"id": "sub_start", "node_kind": NODE_START}],
                     "edges": [],
+                    "window_title": "Boss Window",
                 },
+                window_handle=456,
+                window_title="Subflow Window",
+                window_class="SubflowClass",
+                window_process="subflow.exe",
             )
         ],
-        workflow={"nodes": [{"id": "action_1", "action_index": 0}], "edges": []},
+        workflow={
+            "nodes": [{"id": "action_1", "action_index": 0}],
+            "edges": [],
+            "window_handle": 123,
+            "window_title": "Main Window",
+            "window_class": "MainClass",
+            "window_process": "main.exe",
+            "parameters": [{"id": "flow_param", "name": "Flow Param", "type": PARAM_STRING}],
+        },
     )
 
     path = save_script(script, workspace_tmp_path / "demo.war3vrec.json")
@@ -138,10 +170,14 @@ def test_visual_script_json_round_trip(workspace_tmp_path: Path) -> None:
     assert loaded.anchors[0].name == "Start"
     assert loaded.anchors[0].crop_size == (96, 80)
     assert loaded.anchors[0].click_offset_ratio == (0.25, 0.75)
+    assert loaded.anchors[0].parent_search_padding == (10, 20, 30, 40)
+    assert loaded.anchors[0].search_region_ratio == (0.1, 0.2, 0.3, 0.4)
     assert loaded.anchors[0].window_title == "Warcraft III"
     assert loaded.anchors[0].window_class == "War3Class"
     assert loaded.anchors[0].window_process == "war3.exe"
     assert loaded.actions[0].type == CLICK_ANCHOR
+    assert loaded.actions[0].name == "Create Room"
+    assert action_label(loaded.actions[0], loaded.anchors, 0) == "1. Create Room (+1 post)"
     assert loaded.actions[0].timeout_policy == TIMEOUT_RETRY_STEP
     assert loaded.actions[0].timeout_target_index == 0
     assert loaded.actions[0].post_checks[0]["anchor_id"] == "a1"
@@ -150,10 +186,19 @@ def test_visual_script_json_round_trip(workspace_tmp_path: Path) -> None:
     assert loaded.actions[0].fallback_window_ratio == (0.25, 0.75)
     assert loaded.actions[0].fallback_window_title == "Warcraft III"
     assert loaded.parameters[0].id == "enable_boss"
+    assert loaded.parameters[1].type == PARAM_IMAGE
+    assert loaded.parameters[1].default == "anchors/target.png"
+    assert loaded.parameter_presets[0].values["target_image"] == "anchors/target_alt.png"
     assert loaded.parameter_presets[0].id == "boss_on"
     assert loaded.variables["selected_item"] == "potion"
     assert loaded.subflows[0].id == "boss_flow"
+    assert loaded.subflows[0].window_handle == 456
+    assert loaded.subflows[0].window_title == "Subflow Window"
+    assert loaded.subflows[0].workflow["window_title"] == "Boss Window"
     assert loaded.workflow["nodes"][0]["id"] == "action_1"
+    assert loaded.workflow["window_handle"] == 123
+    assert loaded.workflow["window_title"] == "Main Window"
+    assert any(parameter.id == "flow_param" for parameter in loaded.parameters)
 
 
 def test_load_script_promotes_workflow_parameters(workspace_tmp_path: Path) -> None:
@@ -255,7 +300,7 @@ def test_build_linear_workflow_uses_anchor_alias() -> None:
     assert workflow["nodes"][0]["name"] == "1. click_anchor: 确认按钮"
 
 
-def test_build_linear_workflow_groups_keyboard_after_previous_anchor() -> None:
+def test_build_linear_workflow_groups_keyboard_actions_after_anchor() -> None:
     script = VisualScript(
         anchors=[
             VisualAnchor(
@@ -287,10 +332,39 @@ def test_build_linear_workflow_groups_keyboard_after_previous_anchor() -> None:
     action_nodes = [node for node in workflow["nodes"] if node.get("node_kind") == NODE_ACTION]
 
     assert [node["action_indices"] for node in action_nodes] == [[0, 1, 2, 3, 4], [5]]
-    assert action_nodes[0]["name"] == "1. click_anchor: Confirm (+4 actions)"
+    assert [node["name"] for node in action_nodes] == [
+        "1. click_anchor: Confirm",
+        "6. click_anchor: Next",
+    ]
 
 
-def test_build_linear_workflow_groups_leading_keyboard_as_node() -> None:
+def test_build_linear_workflow_connects_action_nodes_with_success_edges() -> None:
+    script = VisualScript(
+        actions=[
+            RecordedAction(type=KEY_DOWN, key="q"),
+            RecordedAction(type=CLICK_ANCHOR, anchor_id="target"),
+        ],
+        anchors=[
+            VisualAnchor(
+                id="target",
+                name="Target",
+                image_path="anchors/target.png",
+                crop_size=(10, 10),
+                click_offset_ratio=(0.5, 0.5),
+            )
+        ],
+    )
+
+    workflow = build_linear_workflow(script)
+
+    assert workflow["edges"] == [
+        {"source": "start_main", "target": "action_1", "kind": "next"},
+        {"source": "action_1", "target": "action_2", "kind": "success"},
+        {"source": "action_2", "target": "end_main", "kind": "success"},
+    ]
+
+
+def test_build_linear_workflow_keeps_leading_keyboard_actions_visible() -> None:
     script = VisualScript(
         actions=[
             RecordedAction(type=KEY_DOWN, key="q"),
@@ -303,8 +377,67 @@ def test_build_linear_workflow_groups_leading_keyboard_as_node() -> None:
     workflow = build_linear_workflow(script)
     action_nodes = [node for node in workflow["nodes"] if node.get("node_kind") == NODE_ACTION]
 
-    assert len(action_nodes) == 1
-    assert action_nodes[0]["action_indices"] == [0, 1, 2, 3]
+    assert [node["action_indices"] for node in action_nodes] == [[0], [1], [2], [3]]
+    assert [node["name"] for node in action_nodes] == [
+        "1. keydown: q",
+        "2. keyup: q",
+        "3. keydown: w",
+        "4. keyup: w",
+    ]
+
+
+def test_workflow_for_template_import_builds_nodes_for_blank_saved_workflow() -> None:
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="target",
+                name="Target",
+                image_path="anchors/target.png",
+                crop_size=(10, 10),
+                click_offset_ratio=(0.5, 0.5),
+            )
+        ],
+        actions=[RecordedAction(type=CLICK_ANCHOR, anchor_id="target")],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START, "name": "Start"},
+                {"id": "end_main", "node_kind": NODE_END, "name": "End"},
+            ],
+            "edges": [{"source": "start_main", "target": "end_main", "kind": "next"}],
+        },
+    )
+
+    workflow = workflow_for_template_import(script)
+
+    action_nodes = [node for node in workflow["nodes"] if node.get("node_kind") == NODE_ACTION]
+    assert [node["action_index"] for node in action_nodes] == [0]
+    assert workflow["edges"][0] == {
+        "source": "start_main",
+        "target": "action_1",
+        "kind": "next",
+    }
+
+
+def test_workflow_for_template_import_keeps_edited_action_workflow() -> None:
+    edited_workflow = {
+        "entry": "start_main",
+        "nodes": [
+            {"id": "start_main", "node_kind": NODE_START, "name": "Start"},
+            {"id": "custom_action", "node_kind": NODE_ACTION, "action_index": 0},
+            {"id": "end_main", "node_kind": NODE_END, "name": "End"},
+        ],
+        "edges": [
+            {"source": "start_main", "target": "custom_action", "kind": "next"},
+            {"source": "custom_action", "target": "end_main", "kind": "success"},
+        ],
+    }
+    script = VisualScript(
+        actions=[RecordedAction(type=KEYPRESS, key="q")],
+        workflow=edited_workflow,
+    )
+
+    assert workflow_for_template_import(script) is edited_workflow
 
 
 def test_click_offset_ratio_round_trip() -> None:
@@ -382,6 +515,32 @@ def test_template_matching_rejects_low_confidence() -> None:
 
     assert not result.found
     assert result.click_point == (10, 10)
+
+
+def test_opencv_template_matching_finds_scaled_target() -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    source = np.zeros((220, 260, 3), dtype=np.uint8)
+    template = np.zeros((40, 52, 3), dtype=np.uint8)
+    template[:] = (24, 92, 166)
+    cv2.rectangle(template, (4, 4), (47, 35), (210, 180, 60), 2)
+    cv2.circle(template, (17, 20), 7, (255, 255, 255), -1)
+    cv2.line(template, (32, 8), (44, 32), (0, 0, 255), 2)
+    scaled = cv2.resize(template, (65, 50), interpolation=cv2.INTER_AREA)
+    source[80:130, 120:185] = scaled
+
+    result = match_opencv_template(
+        source,
+        template,
+        threshold=0.86,
+        min_scale=1.25,
+        max_scale=1.25,
+    )
+
+    assert result.found
+    assert result.method == MATCH_OPENCV_TEMPLATE
+    assert result.bbox == (120, 80, 65, 50)
+    assert result.click_point == (152, 105)
 
 
 def test_orb_matching_finds_scaled_target() -> None:
@@ -501,6 +660,167 @@ def test_dry_run_resolves_child_anchor_inside_parent_anchor(workspace_tmp_path: 
     assert results[0]["click_point"] == (128, 104)
 
 
+def test_dry_run_resolves_child_anchor_near_parent_anchor(workspace_tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir()
+    parent = np.zeros((48, 96, 3), dtype=np.uint8)
+    parent[:] = (28, 34, 44)
+    cv2.putText(parent, "Prompt", (8, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (240, 240, 240), 2)
+    child = np.zeros((18, 52, 3), dtype=np.uint8)
+    child[:] = (0, 120, 240)
+    cv2.putText(child, "OK", (14, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
+    cv2.imwrite(str(anchors_dir / "parent.png"), parent)
+    cv2.imwrite(str(anchors_dir / "child.png"), child)
+    screen = np.zeros((220, 260, 3), dtype=np.uint8)
+    screen[40:88, 70:166] = parent
+    screen[130:148, 84:136] = child
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="parent",
+                name="Parent",
+                image_path="anchors/parent.png",
+                crop_size=(96, 48),
+                click_offset_ratio=(0.5, 0.5),
+                match_method=MATCH_TEMPLATE,
+                threshold=0.9,
+            ),
+            VisualAnchor(
+                id="child",
+                name="Child",
+                image_path="anchors/child.png",
+                crop_size=(52, 18),
+                click_offset_ratio=(0.5, 0.5),
+                match_method=MATCH_TEMPLATE,
+                threshold=0.9,
+                parent_anchor_id="parent",
+            ),
+        ],
+        actions=[RecordedAction(type=CLICK_ANCHOR, anchor_id="child")],
+    )
+
+    results = dry_run_script(script, ScreenFrame(screen), project_dir=workspace_tmp_path)
+
+    assert results[0]["ok"]
+    assert results[0]["method"] == "parent_template"
+    assert results[0]["click_point"] == (110, 139)
+
+
+def test_search_region_ratio_scales_to_frame_size() -> None:
+    ratio = search_region_ratio_from_rect((100, 50, 300, 200), (1000, 500))
+
+    assert ratio == pytest.approx((0.1, 0.1, 0.3, 0.4))
+    assert search_region_ratio_to_rect(ratio, (2000, 1000)) == (200, 100, 600, 400)
+
+
+def test_anchor_search_region_limits_matching_area(workspace_tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir()
+    template = np.zeros((20, 20, 3), dtype=np.uint8)
+    template[:] = (20, 80, 140)
+    cv2.rectangle(template, (4, 4), (15, 15), (220, 220, 30), 2)
+    cv2.imwrite(str(anchors_dir / "target.png"), template)
+    screen = np.zeros((100, 200, 3), dtype=np.uint8)
+    screen[20:40, 20:40] = template
+    screen[50:70, 150:170] = template
+    anchor = VisualAnchor(
+        id="target",
+        name="target",
+        image_path="anchors/target.png",
+        crop_size=(20, 20),
+        click_offset_ratio=(0.5, 0.5),
+        search_region_ratio=search_region_ratio_from_rect((120, 40, 70, 50), (200, 100)),
+    )
+
+    match = match_anchor_with_parent(
+        screen,
+        anchor,
+        {"target": anchor},
+        project_dir=workspace_tmp_path,
+    )
+
+    assert match.found
+    assert match.bbox == (150, 50, 20, 20)
+    assert match.click_point == (160, 60)
+    assert match.method == "region_opencv_template"
+
+
+def test_workflow_window_context_limits_anchor_matching(
+    workspace_tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir()
+    template = np.zeros((18, 18, 3), dtype=np.uint8)
+    template[:] = (20, 90, 150)
+    cv2.circle(template, (9, 9), 5, (240, 240, 50), -1)
+    cv2.imwrite(str(anchors_dir / "target.png"), template)
+    full_screen = np.zeros((120, 120, 3), dtype=np.uint8)
+    window_screen = np.zeros((80, 80, 3), dtype=np.uint8)
+    window_screen[40:58, 30:48] = template
+    window = WindowInfo(
+        title="Warcraft III",
+        class_name="War3Class",
+        process_name="war3.exe",
+        process_id=123,
+        rect=(200, 100, 280, 180),
+        handle=99,
+    )
+    monkeypatch.setattr(
+        recorder_service,
+        "find_window_for_workflow",
+        lambda workflow: window if workflow.get("window_handle") == 99 else None,
+    )
+    monkeypatch.setattr(
+        recorder_service,
+        "capture_window",
+        lambda _window: ScreenFrame(window_screen, origin=(200, 100)),
+    )
+    anchor = VisualAnchor(
+        id="target",
+        name="target",
+        image_path="anchors/target.png",
+        crop_size=(18, 18),
+        click_offset_ratio=(0.5, 0.5),
+        threshold=0.9,
+        search_region_ratio=search_region_ratio_from_rect((20, 30, 40, 40), (80, 80)),
+    )
+    controller = _FakeInputController()
+    script = VisualScript(
+        anchors=[anchor],
+        actions=[RecordedAction(type=MOVE_ANCHOR, anchor_id="target")],
+        workflow={
+            "entry": "start",
+            "window_handle": 99,
+            "nodes": [
+                {"id": "start", "node_kind": NODE_START},
+                {"id": "action", "node_kind": NODE_ACTION, "action_index": 0},
+                {"id": "end", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start", "target": "action", "kind": "next"},
+                {"source": "action", "target": "end", "kind": "success"},
+            ],
+        },
+        settings={"workflow_edited": True},
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        screen_provider=lambda: ScreenFrame(full_screen),
+        input_controller=controller,
+    )
+
+    assert "move@(239, 149)" in controller.pressed
+
+
 def test_playback_move_anchor_moves_to_recorded_offset(workspace_tmp_path: Path) -> None:
     np = pytest.importorskip("numpy")
     cv2 = pytest.importorskip("cv2")
@@ -543,6 +863,220 @@ def test_playback_move_anchor_moves_to_recorded_offset(workspace_tmp_path: Path)
     )
 
     assert controller.pressed == ["move@(150, 240)"]
+
+
+def test_playback_activate_window_node_uses_anchor_window(
+    workspace_tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    activated = []
+    anchor = VisualAnchor(
+        id="war3_window",
+        name="War3 Window",
+        image_path="anchors/window.png",
+        crop_size=(20, 20),
+        click_offset_ratio=(0.5, 0.5),
+        window_title="Warcraft III",
+        window_class="War3Class",
+        window_process="war3.exe",
+    )
+    script = VisualScript(
+        anchors=[anchor],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {
+                    "id": "activate_window_1",
+                    "node_kind": NODE_ACTIVATE_WINDOW,
+                    "anchor_id": anchor.id,
+                    "timeout_ms": 50,
+                    "retry_ms": 1,
+                },
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "activate_window_1", "kind": "next"},
+                {"source": "activate_window_1", "target": "end_main", "kind": "next"},
+            ],
+        },
+        settings={"workflow_edited": True},
+    )
+
+    def activate_window(window_anchor: VisualAnchor) -> WindowInfo:
+        activated.append(window_anchor.id)
+        return WindowInfo(
+            title="Warcraft III",
+            class_name="War3Class",
+            process_name="war3.exe",
+            process_id=123,
+            rect=(10, 20, 300, 240),
+        )
+
+    monkeypatch.setattr(recorder_service, "activate_window_for_anchor", activate_window)
+
+    playback_script(script, project_dir=workspace_tmp_path, input_controller=_FakeInputController())
+
+    assert activated == [anchor.id]
+
+
+def test_click_anchor_activates_anchor_window_before_click(
+    workspace_tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir()
+    template = np.zeros((24, 24, 3), dtype=np.uint8)
+    template[:] = (30, 90, 180)
+    cv2.circle(template, (12, 12), 6, (255, 255, 255), -1)
+    cv2.imwrite(str(anchors_dir / "window_target.png"), template)
+    screen = np.zeros((80, 80, 3), dtype=np.uint8)
+    screen[20:44, 30:54] = template
+    events: list[str] = []
+    controller = _FakeInputController()
+    original_click = controller.click
+
+    def activate_window(window_anchor: VisualAnchor) -> WindowInfo:
+        events.append(f"activate:{window_anchor.id}")
+        return WindowInfo(
+            title="Warcraft III",
+            class_name="War3Class",
+            process_name="war3.exe",
+            process_id=123,
+            rect=(10, 20, 300, 240),
+        )
+
+    def click(point: tuple[int, int], button: str = "left") -> None:
+        events.append(f"click:{button}@{point}")
+        original_click(point, button)
+
+    monkeypatch.setattr(recorder_service, "activate_window_for_anchor", activate_window)
+    monkeypatch.setattr(
+        recorder_service,
+        "capture_for_anchor",
+        lambda _anchor, screen_provider: screen_provider(),
+    )
+    controller.click = click
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="window_target",
+                name="Window Target",
+                image_path="anchors/window_target.png",
+                crop_size=(24, 24),
+                click_offset_ratio=(0.5, 0.5),
+                match_method=MATCH_TEMPLATE,
+                threshold=0.9,
+                window_title="Warcraft III",
+                window_class="War3Class",
+                window_process="war3.exe",
+            )
+        ],
+        actions=[RecordedAction(type=CLICK_ANCHOR, anchor_id="window_target")],
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        screen_provider=lambda: ScreenFrame(screen, origin=(100, 200)),
+        input_controller=controller,
+    )
+
+    assert events == ["activate:window_target", "click:left@(142, 232)"]
+    assert controller.pressed == ["left@(142, 232)"]
+
+
+def test_click_anchor_without_window_metadata_activates_window_at_click_point(
+    workspace_tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir()
+    template = np.zeros((24, 24, 3), dtype=np.uint8)
+    template[:] = (90, 30, 180)
+    cv2.circle(template, (12, 12), 6, (255, 255, 255), -1)
+    cv2.imwrite(str(anchors_dir / "plain_target.png"), template)
+    screen = np.zeros((80, 80, 3), dtype=np.uint8)
+    screen[20:44, 30:54] = template
+    events: list[str] = []
+    logs: list[str] = []
+    controller = _FakeInputController()
+    original_click = controller.click
+
+    def activate_point(point: tuple[int, int]) -> WindowInfo:
+        events.append(f"activate_point:{point}")
+        return WindowInfo(
+            title="Warcraft III",
+            class_name="War3Class",
+            process_name="war3.exe",
+            process_id=123,
+            rect=(10, 20, 300, 240),
+        )
+
+    def click(point: tuple[int, int], button: str = "left") -> None:
+        events.append(f"click:{button}@{point}")
+        original_click(point, button)
+
+    monkeypatch.setattr(recorder_service, "activate_window_at_point", activate_point)
+    controller.click = click
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="plain_target",
+                name="Plain Target",
+                image_path="anchors/plain_target.png",
+                crop_size=(24, 24),
+                click_offset_ratio=(0.5, 0.5),
+                match_method=MATCH_TEMPLATE,
+                threshold=0.9,
+            )
+        ],
+        actions=[RecordedAction(type=CLICK_ANCHOR, anchor_id="plain_target")],
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        screen_provider=lambda: ScreenFrame(screen, origin=(100, 200)),
+        input_controller=controller,
+        on_log=logs.append,
+    )
+
+    assert events == ["activate_point:(142, 232)", "click:left@(142, 232)"]
+    assert controller.pressed == ["left@(142, 232)"]
+    assert any(
+        "found anchor 'Plain Target' (plain_target) at (142, 232)" in line for line in logs
+    )
+    assert any("click sent for anchor 'Plain Target' (plain_target)" in line for line in logs)
+
+
+def test_validate_visual_script_detects_missing_activate_window_anchor() -> None:
+    script = VisualScript(
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {
+                    "id": "activate_window_1",
+                    "node_kind": NODE_ACTIVATE_WINDOW,
+                    "anchor_id": "missing",
+                },
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "activate_window_1", "kind": "next"},
+                {"source": "activate_window_1", "target": "end_main", "kind": "next"},
+            ],
+        },
+    )
+
+    issues = validate_visual_script(script)
+
+    assert any("activate-window node" in issue for issue in issues)
 
 
 class _FakeInputController:
@@ -693,6 +1227,67 @@ def test_playback_action_node_can_execute_grouped_actions(workspace_tmp_path: Pa
     playback_script(script, project_dir=workspace_tmp_path, input_controller=controller)
 
     assert controller.pressed == ["down:alt_l", "down:q", "up:q", "up:alt_l"]
+
+
+def test_playback_action_node_repairs_group_missing_primary_click(
+    workspace_tmp_path: Path,
+) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir(exist_ok=True)
+    template = np.zeros((24, 24, 3), dtype=np.uint8)
+    template[:] = (20, 70, 180)
+    cv2.rectangle(template, (4, 4), (19, 19), (255, 255, 255), 2)
+    cv2.imwrite(str(anchors_dir / "input.png"), template)
+    screen = np.zeros((80, 80, 3), dtype=np.uint8)
+    screen[30:54, 30:54] = template
+    controller = _FakeInputController()
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="input",
+                name="Input",
+                image_path="anchors/input.png",
+                crop_size=(24, 24),
+                click_offset_ratio=(0.5, 0.5),
+                match_method=MATCH_TEMPLATE,
+                threshold=0.9,
+            )
+        ],
+        actions=[
+            RecordedAction(type=CLICK_ANCHOR, anchor_id="input"),
+            RecordedAction(type=KEY_DOWN, key="1"),
+            RecordedAction(type=KEY_UP, key="1"),
+        ],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {
+                    "id": "action_group",
+                    "node_kind": NODE_ACTION,
+                    "action_index": 0,
+                    "action_indices": [1, 2],
+                },
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "action_group", "kind": "next"},
+                {"source": "action_group", "target": "end_main", "kind": "success"},
+            ],
+        },
+        settings={"workflow_edited": True},
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        screen_provider=lambda: ScreenFrame(screen),
+        input_controller=controller,
+    )
+
+    assert controller.pressed == ["left@(42, 42)", "down:1", "up:1"]
 
 
 def test_recorder_collapses_modifier_combo_to_hotkey(
@@ -1242,14 +1837,17 @@ def test_click_post_check_custom_edge_without_graph_edge_falls_back_to_success(
         settings={"workflow_edited": True},
     )
 
+    logs: list[str] = []
     playback_script(
         script,
         project_dir=workspace_tmp_path,
         screen_provider=screen_provider,
         input_controller=controller,
+        on_log=logs.append,
     )
 
     assert controller.pressed == ["left@(14, 14)", "s"]
+    assert any("post-check matched 'After' (after)" in line for line in logs)
 
 
 def test_click_post_check_unmatched_branch_after_single_retry(
@@ -1328,11 +1926,13 @@ def test_click_post_check_unmatched_branch_after_single_retry(
         settings={"workflow_edited": True},
     )
 
+    logs: list[str] = []
     playback_script(
         script,
         project_dir=workspace_tmp_path,
         screen_provider=screen_provider,
         input_controller=controller,
+        on_log=logs.append,
     )
 
     assert [item for item in controller.pressed if item.startswith("left@")] == [
@@ -1340,6 +1940,8 @@ def test_click_post_check_unmatched_branch_after_single_retry(
         "left@(14, 14)",
     ]
     assert controller.pressed[-1] == "x"
+    assert any("post-check missed 'After' (after)" in line for line in logs)
+    assert any("no post-check matched: 'After' (after)" in line for line in logs)
 
 
 def test_click_without_post_check_does_not_retry_or_branch_post_unmatched(
@@ -1556,6 +2158,390 @@ def test_playback_can_branch_on_runtime_parameter(workspace_tmp_path: Path) -> N
     assert controller.pressed == ["n"]
 
 
+def test_playback_image_condition_uses_not_found_branch(
+    workspace_tmp_path: Path,
+) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir()
+    template = np.full((8, 8, 3), 255, dtype=np.uint8)
+    cv2.imwrite(str(anchors_dir / "prompt.png"), template)
+    screen = np.zeros((32, 32, 3), dtype=np.uint8)
+    controller = _FakeInputController()
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="prompt",
+                name="Prompt",
+                image_path="anchors/prompt.png",
+                crop_size=(8, 8),
+                click_offset_ratio=(0.5, 0.5),
+                match_method=MATCH_TEMPLATE,
+                threshold=0.99,
+            )
+        ],
+        actions=[
+            RecordedAction(type="press_key", key="y"),
+            RecordedAction(type="press_key", key="n"),
+        ],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {
+                    "id": "check_prompt",
+                    "node_kind": "image_condition",
+                    "anchor_id": "prompt",
+                    "timeout_ms": 1,
+                    "retry_ms": 1,
+                },
+                {"id": "found_action", "node_kind": NODE_ACTION, "action_index": 0},
+                {"id": "not_found_action", "node_kind": NODE_ACTION, "action_index": 1},
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "check_prompt", "kind": "next"},
+                {"source": "check_prompt", "target": "found_action", "kind": "found"},
+                {"source": "check_prompt", "target": "not_found_action", "kind": "not_found"},
+                {"source": "found_action", "target": "end_main", "kind": "success"},
+                {"source": "not_found_action", "target": "end_main", "kind": "success"},
+            ],
+        },
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        screen_provider=lambda: ScreenFrame(screen),
+        input_controller=controller,
+    )
+
+    assert controller.pressed == ["n"]
+
+
+def test_playback_image_condition_requires_parent_before_child(
+    workspace_tmp_path: Path,
+) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir()
+    parent_template = np.full((10, 10, 3), (0, 0, 255), dtype=np.uint8)
+    child_template = np.full((8, 8, 3), (255, 0, 0), dtype=np.uint8)
+    cv2.imwrite(str(anchors_dir / "parent.png"), parent_template)
+    cv2.imwrite(str(anchors_dir / "child.png"), child_template)
+    screen = np.zeros((32, 32, 3), dtype=np.uint8)
+    screen[12:20, 14:22] = child_template
+    controller = _FakeInputController()
+    logs: list[str] = []
+    script = VisualScript(
+        anchors=[
+            VisualAnchor(
+                id="parent",
+                name="Parent",
+                image_path="anchors/parent.png",
+                crop_size=(10, 10),
+                click_offset_ratio=(0.5, 0.5),
+                match_method=MATCH_TEMPLATE,
+                threshold=0.99,
+            ),
+            VisualAnchor(
+                id="child",
+                name="Child",
+                image_path="anchors/child.png",
+                crop_size=(8, 8),
+                click_offset_ratio=(0.5, 0.5),
+                match_method=MATCH_TEMPLATE,
+                threshold=0.99,
+                parent_anchor_id="parent",
+            ),
+        ],
+        actions=[
+            RecordedAction(type="press_key", key="y"),
+            RecordedAction(type="press_key", key="n"),
+        ],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {
+                    "id": "check_prompt",
+                    "node_kind": "image_condition",
+                    "name": "Check Prompt",
+                    "anchor_id": "child",
+                    "timeout_ms": 1,
+                    "retry_ms": 1,
+                },
+                {"id": "found_action", "node_kind": NODE_ACTION, "action_index": 0},
+                {"id": "not_found_action", "node_kind": NODE_ACTION, "action_index": 1},
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "check_prompt", "kind": "next"},
+                {"source": "check_prompt", "target": "found_action", "kind": "found"},
+                {"source": "check_prompt", "target": "not_found_action", "kind": "not_found"},
+                {"source": "found_action", "target": "end_main", "kind": "success"},
+                {"source": "not_found_action", "target": "end_main", "kind": "success"},
+            ],
+        },
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        screen_provider=lambda: ScreenFrame(screen),
+        input_controller=controller,
+        on_log=logs.append,
+    )
+
+    assert controller.pressed == ["n"]
+    assert any("Parent anchor not found" in line for line in logs)
+
+
+def test_parent_search_padding_can_extend_child_search_rect(
+    workspace_tmp_path: Path,
+) -> None:
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    anchors_dir = workspace_tmp_path / "anchors"
+    anchors_dir.mkdir()
+    parent_template = np.zeros((12, 12, 3), dtype=np.uint8)
+    cv2.line(parent_template, (0, 0), (11, 11), (255, 255, 255), 2)
+    cv2.line(parent_template, (0, 11), (11, 0), (0, 255, 0), 2)
+    child_template = np.zeros((8, 8, 3), dtype=np.uint8)
+    cv2.rectangle(child_template, (1, 1), (6, 6), (0, 0, 255), 2)
+    cv2.circle(child_template, (4, 4), 2, (255, 255, 0), -1)
+    cv2.imwrite(str(anchors_dir / "parent.png"), parent_template)
+    cv2.imwrite(str(anchors_dir / "child.png"), child_template)
+    screen = np.zeros((420, 80, 3), dtype=np.uint8)
+    screen[10:22, 10:22] = parent_template
+    screen[320:328, 10:18] = child_template
+    parent = VisualAnchor(
+        id="parent",
+        name="Parent",
+        image_path="anchors/parent.png",
+        crop_size=(12, 12),
+        click_offset_ratio=(0.5, 0.5),
+        match_method=MATCH_TEMPLATE,
+        threshold=0.99,
+    )
+    child = VisualAnchor(
+        id="child",
+        name="Child",
+        image_path="anchors/child.png",
+        crop_size=(8, 8),
+        click_offset_ratio=(0.5, 0.5),
+        match_method=MATCH_TEMPLATE,
+        threshold=0.99,
+        parent_anchor_id="parent",
+    )
+    anchors = {"parent": parent, "child": child}
+
+    default_match = match_anchor_with_parent(
+        screen,
+        child,
+        anchors,
+        project_dir=workspace_tmp_path,
+    )
+    child.parent_search_padding = (0, 0, 0, 360)
+    padded_match = match_anchor_with_parent(
+        screen,
+        child,
+        anchors,
+        project_dir=workspace_tmp_path,
+    )
+
+    assert not default_match.found
+    assert padded_match.found
+    assert padded_match.click_point == (14, 324)
+
+
+def test_playback_can_branch_on_condition_expression(workspace_tmp_path: Path) -> None:
+    controller = _FakeInputController()
+    script = VisualScript(
+        parameters=[
+            RuntimeParameter(
+                id="是否开启万界楼",
+                name="是否开启万界楼",
+                type=PARAM_BOOL,
+                default=False,
+            ),
+            RuntimeParameter(id="level", name="level", type="number", default=0),
+        ],
+        actions=[
+            RecordedAction(type="press_key", key="y"),
+            RecordedAction(type="press_key", key="n"),
+        ],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {
+                    "id": "wjl_condition",
+                    "node_kind": NODE_CONDITION,
+                    "condition_expression": "是否开启万界楼 and level >= 3",
+                },
+                {"id": "yes", "node_kind": NODE_ACTION, "action_index": 0},
+                {"id": "no", "node_kind": NODE_ACTION, "action_index": 1},
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "wjl_condition", "kind": "next"},
+                {"source": "wjl_condition", "target": "yes", "kind": "true"},
+                {"source": "wjl_condition", "target": "no", "kind": "false"},
+                {"source": "yes", "target": "end_main", "kind": "success"},
+                {"source": "no", "target": "end_main", "kind": "success"},
+            ],
+        },
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        input_controller=controller,
+        runtime_parameters={"是否开启万界楼": True, "level": 4},
+    )
+
+    assert controller.pressed == ["y"]
+
+
+def test_playback_can_branch_on_multiple_conditions(workspace_tmp_path: Path) -> None:
+    controller = _FakeInputController()
+    script = VisualScript(
+        parameters=[
+            RuntimeParameter(id="enable_wjl", name="enable_wjl", type=PARAM_BOOL, default=False),
+            RuntimeParameter(id="vip", name="vip", type=PARAM_BOOL, default=False),
+        ],
+        actions=[
+            RecordedAction(type="press_key", key="y"),
+            RecordedAction(type="press_key", key="n"),
+        ],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {
+                    "id": "wjl_condition",
+                    "node_kind": NODE_CONDITION,
+                    "conditions": [
+                        {
+                            "source_type": "parameter",
+                            "source_name": "enable_wjl",
+                            "operator": "truthy",
+                        },
+                        {
+                            "join": "or",
+                            "source_type": "parameter",
+                            "source_name": "vip",
+                            "operator": "truthy",
+                        },
+                    ],
+                },
+                {"id": "yes", "node_kind": NODE_ACTION, "action_index": 0},
+                {"id": "no", "node_kind": NODE_ACTION, "action_index": 1},
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "wjl_condition", "kind": "next"},
+                {"source": "wjl_condition", "target": "yes", "kind": "true"},
+                {"source": "wjl_condition", "target": "no", "kind": "false"},
+                {"source": "yes", "target": "end_main", "kind": "success"},
+                {"source": "no", "target": "end_main", "kind": "success"},
+            ],
+        },
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        input_controller=controller,
+        runtime_parameters={"enable_wjl": False, "vip": True},
+    )
+
+    assert controller.pressed == ["y"]
+
+
+def test_playback_loop_runs_fixed_count(workspace_tmp_path: Path) -> None:
+    controller = _FakeInputController()
+    script = VisualScript(
+        actions=[RecordedAction(type="press_key", key="x")],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {"id": "loop_three", "node_kind": NODE_LOOP, "loop_count": 3},
+                {"id": "press_x", "node_kind": NODE_ACTION, "action_index": 0},
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "loop_three", "kind": "next"},
+                {"source": "loop_three", "target": "press_x", "kind": "true"},
+                {"source": "press_x", "target": "loop_three", "kind": "success"},
+                {"source": "loop_three", "target": "end_main", "kind": "done"},
+            ],
+        },
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        input_controller=controller,
+    )
+
+    assert controller.pressed == ["x", "x", "x"]
+
+
+def test_playback_loop_runs_nested_body_fixed_count(workspace_tmp_path: Path) -> None:
+    controller = _FakeInputController()
+    script = VisualScript(
+        actions=[RecordedAction(type="press_key", key="x")],
+        subflows=[
+            WorkflowSubflow(
+                id="loop_body",
+                name="Loop Body",
+                workflow={
+                    "entry": "body_start",
+                    "nodes": [
+                        {"id": "body_start", "node_kind": NODE_START},
+                        {"id": "press_x", "node_kind": NODE_ACTION, "action_index": 0},
+                        {"id": "body_end", "node_kind": NODE_END},
+                    ],
+                    "edges": [
+                        {"source": "body_start", "target": "press_x", "kind": "next"},
+                        {"source": "press_x", "target": "body_end", "kind": "success"},
+                    ],
+                },
+            )
+        ],
+        workflow={
+            "entry": "start_main",
+            "nodes": [
+                {"id": "start_main", "node_kind": NODE_START},
+                {
+                    "id": "loop_three",
+                    "node_kind": NODE_LOOP,
+                    "loop_count": 3,
+                    "loop_body_id": "loop_body",
+                },
+                {"id": "end_main", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "start_main", "target": "loop_three", "kind": "next"},
+                {"source": "loop_three", "target": "end_main", "kind": "done"},
+            ],
+        },
+    )
+
+    playback_script(
+        script,
+        project_dir=workspace_tmp_path,
+        input_controller=controller,
+    )
+
+    assert controller.pressed == ["x", "x", "x"]
+
+
 def test_playback_can_execute_subflow(workspace_tmp_path: Path) -> None:
     controller = _FakeInputController()
     script = VisualScript(
@@ -1659,6 +2645,53 @@ def test_playback_can_set_variable_then_branch(workspace_tmp_path: Path) -> None
     )
 
     assert controller.pressed == ["e"]
+
+
+def test_playback_can_use_node_parameter_source_alias(workspace_tmp_path: Path) -> None:
+    controller = _FakeInputController()
+    script = VisualScript(
+        variables={"preferred_item": "potion"},
+        actions=[
+            RecordedAction(type="press_key", key="p"),
+            RecordedAction(type="press_key", key="e"),
+        ],
+        workflow={
+            "entry": "main_start",
+            "nodes": [
+                {"id": "main_start", "node_kind": NODE_START},
+                {
+                    "id": "save_item",
+                    "node_kind": NODE_SET_VARIABLE,
+                    "variable_name": "selected_item",
+                    "source_type": "node_parameter",
+                    "source_name": "preferred_item",
+                },
+                {
+                    "id": "item_check",
+                    "node_kind": NODE_CONDITION,
+                    "source_type": "node_parameter",
+                    "source_name": "selected_item",
+                    "operator": "equals",
+                    "value": "potion",
+                },
+                {"id": "use_potion", "node_kind": NODE_ACTION, "action_index": 0},
+                {"id": "use_elixir", "node_kind": NODE_ACTION, "action_index": 1},
+                {"id": "main_end", "node_kind": NODE_END},
+            ],
+            "edges": [
+                {"source": "main_start", "target": "save_item", "kind": "next"},
+                {"source": "save_item", "target": "item_check", "kind": "next"},
+                {"source": "item_check", "target": "use_potion", "kind": "true"},
+                {"source": "item_check", "target": "use_elixir", "kind": "false"},
+                {"source": "use_potion", "target": "main_end", "kind": "success"},
+                {"source": "use_elixir", "target": "main_end", "kind": "success"},
+            ],
+        },
+    )
+
+    playback_script(script, project_dir=workspace_tmp_path, input_controller=controller)
+
+    assert controller.pressed == ["p"]
 
 
 def test_playback_can_map_subflow_inputs_and_outputs(workspace_tmp_path: Path) -> None:

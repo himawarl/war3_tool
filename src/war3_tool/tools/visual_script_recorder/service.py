@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import queue
 import random
@@ -9,7 +10,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ DEFAULT_TIMEOUT_MS = 2000
 DEFAULT_RETRY_MS = 100
 HOVER_VERIFY_DELAY_MS = 120
 INSERT_MOVE_CROP_MULTIPLIER = 4
+MOVE_ANCHOR_LOW_CONFIDENCE_THRESHOLD = 0.5
 DEFAULT_SETTINGS = {
     "stop_hotkey": "esc",
     "default_timeout_ms": DEFAULT_TIMEOUT_MS,
@@ -29,6 +31,12 @@ DEFAULT_SETTINGS = {
     "workflow_edited": False,
     "recorded_subflow_ranges": [],
 }
+WORKFLOW_WINDOW_KEYS = (
+    "window_handle",
+    "window_title",
+    "window_class",
+    "window_process",
+)
 
 CLICK_ANCHOR = "click_anchor"
 PRESS_KEY = "press_key"
@@ -60,12 +68,16 @@ EDGE_POST_UNMATCHED = "post_unmatched"
 MATCH_TEMPLATE = "template"
 MATCH_ORB = "orb"
 MATCH_TEMPLATE_ORB = "template_orb"
+MATCH_OPENCV_TEMPLATE = "opencv_template"
+MATCH_METHODS = (MATCH_OPENCV_TEMPLATE, MATCH_TEMPLATE, MATCH_TEMPLATE_ORB, MATCH_ORB)
+DEFAULT_MATCH_METHOD = MATCH_OPENCV_TEMPLATE
 
 NODE_START = "start"
 NODE_END = "end"
 NODE_ACTION = "action"
 NODE_CONDITION = "condition"
 NODE_IMAGE_CONDITION = "image_condition"
+NODE_ACTIVATE_WINDOW = "activate_window"
 NODE_WAIT = "wait"
 NODE_SUBFLOW = "subflow"
 NODE_SET_VARIABLE = "set_variable"
@@ -76,6 +88,7 @@ NODE_SWITCH = "switch"
 PARAM_BOOL = "bool"
 PARAM_STRING = "string"
 PARAM_NUMBER = "number"
+PARAM_IMAGE = "image"
 MODIFIER_KEYS = {"ctrl", "alt", "shift", "cmd", "win", "super"}
 
 
@@ -137,6 +150,7 @@ class WindowInfo:
     process_name: str
     process_id: int
     rect: tuple[int, int, int, int]
+    handle: int = 0
 
 
 @dataclass(slots=True)
@@ -146,9 +160,11 @@ class VisualAnchor:
     image_path: str
     crop_size: tuple[int, int]
     click_offset_ratio: tuple[float, float]
-    match_method: str = MATCH_TEMPLATE_ORB
+    match_method: str = DEFAULT_MATCH_METHOD
     threshold: float = DEFAULT_THRESHOLD
     parent_anchor_id: str | None = None
+    parent_search_padding: tuple[int, int, int, int] | None = None
+    search_region_ratio: tuple[float, float, float, float] | None = None
     window_title: str = ""
     window_class: str = ""
     window_process: str = ""
@@ -159,6 +175,12 @@ class VisualAnchor:
         data["click_offset_ratio"] = list(self.click_offset_ratio)
         if self.parent_anchor_id is None:
             data.pop("parent_anchor_id", None)
+        if self.parent_search_padding is None:
+            data.pop("parent_search_padding", None)
+        if self.search_region_ratio is None:
+            data.pop("search_region_ratio", None)
+        else:
+            data["search_region_ratio"] = list(self.search_region_ratio)
         for key in ("window_title", "window_class", "window_process"):
             if not data.get(key):
                 data.pop(key, None)
@@ -172,9 +194,11 @@ class VisualAnchor:
             image_path=str(data["image_path"]),
             crop_size=_pair(data.get("crop_size"), (DEFAULT_CROP_SIZE, DEFAULT_CROP_SIZE)),
             click_offset_ratio=_float_pair(data.get("click_offset_ratio"), (0.5, 0.5)),
-            match_method=str(data.get("match_method") or MATCH_TEMPLATE_ORB),
+            match_method=str(data.get("match_method") or DEFAULT_MATCH_METHOD),
             threshold=float(data.get("threshold", DEFAULT_THRESHOLD)),
             parent_anchor_id=data.get("parent_anchor_id"),
+            parent_search_padding=_optional_int_quad(data.get("parent_search_padding")),
+            search_region_ratio=_optional_float_quad(data.get("search_region_ratio")),
             window_title=str(data.get("window_title") or ""),
             window_class=str(data.get("window_class") or ""),
             window_process=str(data.get("window_process") or ""),
@@ -184,6 +208,7 @@ class VisualAnchor:
 @dataclass(slots=True)
 class RecordedAction:
     type: str
+    name: str = ""
     delay_ms: int = 0
     timeout_ms: int = DEFAULT_TIMEOUT_MS
     retry_ms: int = DEFAULT_RETRY_MS
@@ -224,6 +249,7 @@ class RecordedAction:
     def from_dict(cls, data: dict[str, Any]) -> RecordedAction:
         return cls(
             type=str(data["type"]),
+            name=str(data.get("name") or ""),
             delay_ms=int(data.get("delay_ms", 0)),
             timeout_ms=int(data.get("timeout_ms", DEFAULT_TIMEOUT_MS)),
             retry_ms=int(data.get("retry_ms", DEFAULT_RETRY_MS)),
@@ -284,15 +310,26 @@ class WorkflowSubflow:
     workflow: dict[str, Any]
     inputs: list[str] = field(default_factory=list)
     outputs: list[str] = field(default_factory=list)
+    window_handle: int = 0
+    window_title: str = ""
+    window_class: str = ""
+    window_process: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "id": self.id,
             "name": self.name,
             "workflow": self.workflow,
             "inputs": self.inputs,
             "outputs": self.outputs,
         }
+        if self.window_handle > 0:
+            data["window_handle"] = self.window_handle
+        for key in ("window_title", "window_class", "window_process"):
+            value = getattr(self, key)
+            if value:
+                data[key] = value
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> WorkflowSubflow:
@@ -302,6 +339,10 @@ class WorkflowSubflow:
             workflow=_normalize_workflow(data.get("workflow")),
             inputs=[str(item) for item in data.get("inputs", [])],
             outputs=[str(item) for item in data.get("outputs", [])],
+            window_handle=max(0, int(data.get("window_handle") or data.get("hwnd") or 0)),
+            window_title=str(data.get("window_title") or ""),
+            window_class=str(data.get("window_class") or ""),
+            window_process=str(data.get("window_process") or ""),
         )
 
 
@@ -424,7 +465,7 @@ def _parameter_from_workflow_node(node: dict[str, Any]) -> RuntimeParameter | No
     if not parameter_id:
         return None
     node_kind = _workflow_node_kind(node)
-    if node_kind in {NODE_CONDITION, NODE_LOOP}:
+    if node_kind == NODE_CONDITION:
         operator = str(node.get("operator") or "truthy")
         if operator in {"truthy", "falsy"}:
             return RuntimeParameter(
@@ -505,14 +546,37 @@ class _ExecutionArtifacts:
             )
 
 
-def build_linear_workflow(script: VisualScript) -> dict[str, Any]:
+def build_linear_workflow(
+    script: VisualScript,
+    *,
+    include_recorded_subflows: bool = True,
+) -> dict[str, Any]:
     return _build_action_workflow(
         script,
         list(range(len(script.actions))),
         start_node_id="start_main",
         end_node_id="end_main",
-        include_recorded_subflows=True,
+        include_recorded_subflows=include_recorded_subflows,
     )
+
+
+def workflow_for_template_import(script: VisualScript) -> dict[str, Any]:
+    workflow = script.workflow
+    if _workflow_has_valid_action_node(workflow, len(script.actions)):
+        return workflow
+    if script.actions:
+        return build_linear_workflow(script, include_recorded_subflows=False)
+    if workflow.get("nodes"):
+        return workflow
+    return build_linear_workflow(script, include_recorded_subflows=False)
+
+
+def _workflow_has_valid_action_node(workflow: dict[str, Any], action_count: int) -> bool:
+    for node in workflow.get("nodes", []):
+        for action_index in _action_indices_for_node(node):
+            if 0 <= action_index < action_count:
+                return True
+    return False
 
 
 def _build_action_workflow(
@@ -552,7 +616,13 @@ def _build_action_workflow(
                         "y": 90,
                     }
                 )
-                edges.append({"source": previous_id, "target": node_id, "kind": EDGE_NEXT})
+                edges.append(
+                    {
+                        "source": previous_id,
+                        "target": node_id,
+                        "kind": _linear_edge_kind(previous_id, start_node_id),
+                    }
+                )
                 for action_index in range(index, end):
                     action_to_node[action_index] = node_id
                 previous_id = node_id
@@ -563,30 +633,18 @@ def _build_action_workflow(
         action = script.actions[index]
         group = [index]
         cursor += 1
-        if action.type == CLICK_ANCHOR:
+        if action.anchor_id:
             while cursor < len(ordered_indexes):
-                next_index = ordered_indexes[cursor]
-                if next_index in subflow_ranges:
+                keyboard_index = ordered_indexes[cursor]
+                if keyboard_index != group[-1] + 1:
                     break
-                next_action = script.actions[next_index]
-                if next_action.type == CLICK_ANCHOR or not _is_keyboard_action(next_action):
+                keyboard_action = script.actions[keyboard_index]
+                if not _is_keyboard_action(keyboard_action):
                     break
-                group.append(next_index)
-                cursor += 1
-        else:
-            while cursor < len(ordered_indexes):
-                next_index = ordered_indexes[cursor]
-                if next_index in subflow_ranges:
-                    break
-                next_action = script.actions[next_index]
-                if next_action.type == CLICK_ANCHOR:
-                    break
-                group.append(next_index)
+                group.append(keyboard_index)
                 cursor += 1
         node_id = action_node_id(index)
         node_name = action_label(action, script.anchors, index)
-        if len(group) > 1:
-            node_name = f"{node_name} (+{len(group) - 1} actions)"
         nodes.append(
             {
                 "id": node_id,
@@ -598,7 +656,13 @@ def _build_action_workflow(
                 "y": 0,
             }
         )
-        edges.append({"source": previous_id, "target": node_id, "kind": EDGE_NEXT})
+        edges.append(
+            {
+                "source": previous_id,
+                "target": node_id,
+                "kind": _linear_edge_kind(previous_id, start_node_id),
+            }
+        )
         for action_index in group:
             action_to_node[action_index] = node_id
         previous_id = node_id
@@ -625,8 +689,18 @@ def _build_action_workflow(
             },
         ]
     )
-    edges.append({"source": previous_id, "target": end_node_id, "kind": EDGE_SUCCESS})
+    edges.append(
+        {
+            "source": previous_id,
+            "target": end_node_id,
+            "kind": _linear_edge_kind(previous_id, start_node_id),
+        }
+    )
     return {"entry": start_node_id, "nodes": nodes, "edges": edges}
+
+
+def _linear_edge_kind(source_node_id: str, start_node_id: str) -> str:
+    return EDGE_NEXT if source_node_id == start_node_id else EDGE_SUCCESS
 
 
 def _is_keyboard_action(action: RecordedAction) -> bool:
@@ -731,6 +805,9 @@ def action_label(
     anchors: list[VisualAnchor],
     index: int,
 ) -> str:
+    if action.name:
+        suffix = f" (+{len(action.post_checks)} post)" if action.post_checks else ""
+        return f"{index + 1}. {action.name}{suffix}"
     prefix = f"{index + 1}. {action.type}"
     if action.anchor_id:
         anchor_name = anchor_display_name(action.anchor_id, anchors)
@@ -777,7 +854,7 @@ def create_anchor_from_screenshot(
     crop_size: int | tuple[int, int] = DEFAULT_CROP_SIZE,
     name: str | None = None,
     threshold: float = DEFAULT_THRESHOLD,
-    match_method: str = MATCH_TEMPLATE_ORB,
+    match_method: str = DEFAULT_MATCH_METHOD,
     parent_anchor_id: str | None = None,
     window_info: WindowInfo | None = None,
     center_on_point: bool = False,
@@ -917,6 +994,19 @@ def capture_window(window: WindowInfo) -> ScreenFrame:
     return capture_screen({"left": left, "top": top, "width": width, "height": height})
 
 
+def capture_for_workflow(
+    workflow: dict[str, Any],
+    screen_provider: Callable[[], ScreenFrame] = capture_screen,
+) -> ScreenFrame:
+    window = find_window_for_workflow(workflow)
+    if window is not None:
+        try:
+            return capture_window(window)
+        except Exception:
+            pass
+    return screen_provider()
+
+
 def capture_for_anchor(
     anchor: VisualAnchor,
     screen_provider: Callable[[], ScreenFrame] = capture_screen,
@@ -944,7 +1034,90 @@ def foreground_window_info() -> WindowInfo | None:
 
 
 def find_window_for_anchor(anchor: VisualAnchor) -> WindowInfo | None:
+    hwnd = _find_window_handle_for_anchor(anchor)
+    if hwnd is None:
+        return None
+    return _window_info_from_handle(hwnd)
+
+
+def find_window_for_workflow(workflow: dict[str, Any]) -> WindowInfo | None:
+    if sys.platform != "win32" or not _workflow_has_window_hint(workflow):
+        return None
+    handle = max(0, int(workflow.get("window_handle") or workflow.get("hwnd") or 0))
+    if handle > 0:
+        window = _window_info_from_handle(handle)
+        if window is not None and _workflow_window_matches(workflow, window):
+            return window
+    return _find_window_by_values(
+        title=str(workflow.get("window_title") or ""),
+        class_name=str(workflow.get("window_class") or ""),
+        process_name=str(workflow.get("window_process") or ""),
+    )
+
+
+def activate_window_for_anchor(anchor: VisualAnchor) -> WindowInfo | None:
     if sys.platform != "win32":
+        return None
+    hwnd = _find_window_handle_for_anchor(anchor)
+    if hwnd is None:
+        return None
+    return _activate_window_handle(hwnd)
+
+
+def activate_window_at_point(point: tuple[int, int]) -> WindowInfo | None:
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    hwnd = user32.WindowFromPoint(wintypes.POINT(int(point[0]), int(point[1])))
+    if not hwnd:
+        return None
+    ga_root = 2
+    root_hwnd = user32.GetAncestor(hwnd, ga_root)
+    return _activate_window_handle(int(root_hwnd or hwnd))
+
+
+def _activate_window_handle(hwnd: int) -> WindowInfo | None:
+    if sys.platform != "win32" or not hwnd:
+        return None
+    import ctypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    if not user32.IsWindowVisible(hwnd):
+        return None
+    sw_restore = 9
+    user32.ShowWindow(hwnd, sw_restore)
+    user32.BringWindowToTop(hwnd)
+    user32.SetForegroundWindow(hwnd)
+    return _window_info_from_handle(int(hwnd))
+
+
+def _find_window_handle_for_anchor(anchor: VisualAnchor) -> int | None:
+    if sys.platform != "win32":
+        return None
+    window = _find_window_by_values(
+        title=anchor.window_title,
+        class_name=anchor.window_class,
+        process_name=anchor.window_process,
+    )
+    return window.handle if window is not None and window.handle > 0 else None
+
+
+def _find_window_by_values(
+    *,
+    title: str,
+    class_name: str,
+    process_name: str,
+) -> WindowInfo | None:
+    if sys.platform != "win32":
+        return None
+    if not (title or class_name or process_name):
         return None
     import ctypes
     from ctypes import wintypes
@@ -961,7 +1134,12 @@ def find_window_for_anchor(anchor: VisualAnchor) -> WindowInfo | None:
         window = _window_info_from_handle(int(hwnd))
         if window is None:
             return True
-        score = _window_match_score(anchor, window)
+        score = _window_match_score_values(
+            title=title,
+            class_name=class_name,
+            process_name=process_name,
+            window=window,
+        )
         if score > best_score:
             best_score = score
             best_window = window
@@ -1090,6 +1268,28 @@ def _anchor_window_matches(anchor: VisualAnchor, window: WindowInfo | None) -> b
     return _window_match_score(anchor, window) >= 3
 
 
+def _workflow_window_matches(workflow: dict[str, Any], window: WindowInfo) -> bool:
+    if not (
+        workflow.get("window_title")
+        or workflow.get("window_class")
+        or workflow.get("window_process")
+    ):
+        return True
+    return (
+        _window_match_score_values(
+            title=str(workflow.get("window_title") or ""),
+            class_name=str(workflow.get("window_class") or ""),
+            process_name=str(workflow.get("window_process") or ""),
+            window=window,
+        )
+        >= 3
+    )
+
+
+def _workflow_has_window_hint(workflow: dict[str, Any]) -> bool:
+    return any(workflow.get(key) for key in WORKFLOW_WINDOW_KEYS) or bool(workflow.get("hwnd"))
+
+
 def _window_info_from_handle(hwnd: int) -> WindowInfo | None:
     if sys.platform != "win32" or not hwnd:
         return None
@@ -1115,6 +1315,7 @@ def _window_info_from_handle(hwnd: int) -> WindowInfo | None:
         process_name=_process_name_from_id(int(process_id.value)),
         process_id=int(process_id.value),
         rect=(int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)),
+        handle=int(hwnd),
     )
 
 
@@ -1169,6 +1370,13 @@ def match_anchor(
 ) -> MatchResult:
     template = load_anchor_image(anchor, project_dir)
     method = anchor.match_method
+    if method == MATCH_OPENCV_TEMPLATE:
+        return match_opencv_template(
+            screen_image,
+            template,
+            anchor.click_offset_ratio,
+            anchor.threshold,
+        )
     if method in {MATCH_TEMPLATE, MATCH_TEMPLATE_ORB}:
         result = match_template(screen_image, template, anchor.click_offset_ratio, anchor.threshold)
         if result.found or method == MATCH_TEMPLATE:
@@ -1185,6 +1393,33 @@ def match_anchor_with_parent(
     *,
     project_dir: str | Path | None = None,
 ) -> MatchResult:
+    if anchor.search_region_ratio is not None:
+        left, top, width, height = search_region_ratio_to_rect(
+            anchor.search_region_ratio,
+            (screen_image.shape[1], screen_image.shape[0]),
+        )
+        search_image = screen_image[top : top + height, left : left + width]
+        result = match_anchor(search_image, anchor, project_dir=project_dir)
+        region_message = f"search region {(left, top, width, height)}."
+        if result.bbox is None:
+            return MatchResult(
+                found=False,
+                confidence=result.confidence,
+                bbox=None,
+                click_point=None,
+                method=f"region_{result.method}",
+                message=f"{region_message} {result.message}".strip(),
+            )
+        bbox = _offset_bbox(result.bbox, (left, top))
+        click_point = _add_points(result.click_point, (left, top))
+        return MatchResult(
+            found=result.found,
+            confidence=result.confidence,
+            bbox=bbox,
+            click_point=click_point,
+            method=f"region_{result.method}",
+            message=f"{region_message} {result.message}".strip(),
+        )
     if not anchor.parent_anchor_id:
         return match_anchor(screen_image, anchor, project_dir=project_dir)
     parent = anchors.get(anchor.parent_anchor_id)
@@ -1203,11 +1438,28 @@ def match_anchor_with_parent(
             method=parent_match.method,
             message=f"Parent anchor not found: {parent.name}. {parent_match.message}",
         )
-    left, top, width, height = parent_match.bbox
+    left, top, width, height = _expanded_parent_search_rect(
+        screen_image,
+        parent_match.bbox,
+        anchor.crop_size,
+        anchor.parent_search_padding,
+    )
     search_image = screen_image[top : top + height, left : left + width]
     child_match = match_anchor(search_image, anchor, project_dir=project_dir)
+    parent_label = _anchor_log_label(parent)
+    parent_message = (
+        f"Parent {parent_label} confidence {parent_match.confidence:.3f}, "
+        f"method {parent_match.method}, search rect {(left, top, width, height)}."
+    )
     if child_match.bbox is None:
-        return child_match
+        return MatchResult(
+            found=False,
+            confidence=child_match.confidence,
+            bbox=None,
+            click_point=None,
+            method=f"parent_{child_match.method}",
+            message=f"{parent_message} {child_match.message}",
+        )
     child_left, child_top, child_width, child_height = child_match.bbox
     bbox = (left + child_left, top + child_top, child_width, child_height)
     click_point = None
@@ -1219,8 +1471,80 @@ def match_anchor_with_parent(
         bbox=bbox,
         click_point=click_point,
         method=f"parent_{child_match.method}",
-        message=child_match.message,
+        message=f"{parent_message} {child_match.message}".strip(),
     )
+
+
+def _expanded_parent_search_rect(
+    screen_image: Any,
+    parent_bbox: tuple[int, int, int, int],
+    child_size: tuple[int, int],
+    parent_search_padding: tuple[int, int, int, int] | None = None,
+) -> tuple[int, int, int, int]:
+    screen_height, screen_width = screen_image.shape[:2]
+    left, top, width, height = parent_bbox
+    child_width, child_height = child_size
+    pad_left = max(width, child_width * 2, 96)
+    pad_right = max(width * 2, child_width * 3, 192)
+    pad_top = max(height, child_height * 2, 96)
+    pad_bottom = max(height * 3, child_height * 5, 256)
+    if parent_search_padding is not None:
+        custom_left, custom_top, custom_right, custom_bottom = parent_search_padding
+        pad_left = custom_left if custom_left > 0 else pad_left
+        pad_top = custom_top if custom_top > 0 else pad_top
+        pad_right = custom_right if custom_right > 0 else pad_right
+        pad_bottom = custom_bottom if custom_bottom > 0 else pad_bottom
+    search_left = max(0, left - pad_left)
+    search_top = max(0, top - pad_top)
+    search_right = min(screen_width, left + width + pad_right)
+    search_bottom = min(screen_height, top + height + pad_bottom)
+    return (
+        search_left,
+        search_top,
+        max(1, search_right - search_left),
+        max(1, search_bottom - search_top),
+    )
+
+
+def search_region_ratio_from_rect(
+    rect: tuple[int, int, int, int],
+    frame_size: tuple[int, int],
+) -> tuple[float, float, float, float]:
+    x, y, width, height = rect
+    frame_width, frame_height = frame_size
+    frame_width = max(1, int(frame_width))
+    frame_height = max(1, int(frame_height))
+    left = _clamp(x / frame_width, 0.0, 1.0)
+    top = _clamp(y / frame_height, 0.0, 1.0)
+    right = _clamp((x + width) / frame_width, 0.0, 1.0)
+    bottom = _clamp((y + height) / frame_height, 0.0, 1.0)
+    if right <= left:
+        right = min(1.0, left + 1 / frame_width)
+    if bottom <= top:
+        bottom = min(1.0, top + 1 / frame_height)
+    return (left, top, right - left, bottom - top)
+
+
+def search_region_ratio_to_rect(
+    ratio: tuple[float, float, float, float],
+    frame_size: tuple[int, int],
+) -> tuple[int, int, int, int]:
+    frame_width, frame_height = frame_size
+    frame_width = max(1, int(frame_width))
+    frame_height = max(1, int(frame_height))
+    left_ratio = _clamp(float(ratio[0]), 0.0, 1.0)
+    top_ratio = _clamp(float(ratio[1]), 0.0, 1.0)
+    width_ratio = _clamp(float(ratio[2]), 0.0, 1.0)
+    height_ratio = _clamp(float(ratio[3]), 0.0, 1.0)
+    left = round(left_ratio * frame_width)
+    top = round(top_ratio * frame_height)
+    right = round((left_ratio + width_ratio) * frame_width)
+    bottom = round((top_ratio + height_ratio) * frame_height)
+    left = max(0, min(frame_width - 1, left))
+    top = max(0, min(frame_height - 1, top))
+    right = max(left + 1, min(frame_width, right))
+    bottom = max(top + 1, min(frame_height, bottom))
+    return (left, top, right - left, bottom - top)
 
 
 def match_template(
@@ -1262,6 +1586,66 @@ def match_template(
         method=MATCH_TEMPLATE,
         message="" if found else f"Template confidence {confidence:.3f} below {threshold:.3f}.",
     )
+
+
+def match_opencv_template(
+    screen_image: Any,
+    template_image: Any,
+    click_offset_ratio: tuple[float, float] = (0.5, 0.5),
+    threshold: float = DEFAULT_THRESHOLD,
+    *,
+    min_scale: float = 0.75,
+    max_scale: float = 1.35,
+    scale_step: float = 0.03,
+) -> MatchResult:
+    cv2 = _require_cv2()
+    if min_scale > max_scale:
+        min_scale, max_scale = max_scale, min_scale
+    screen_gray = cv2.cvtColor(screen_image, cv2.COLOR_BGR2GRAY)
+    best: MatchResult | None = None
+    scale = max(0.05, min_scale)
+    while scale <= max_scale + 1e-9:
+        scaled_template = _resize_template_for_match(template_image, scale)
+        if (
+            scaled_template.shape[0] > screen_gray.shape[0]
+            or scaled_template.shape[1] > screen_gray.shape[1]
+        ):
+            scale += scale_step
+            continue
+        template_gray = cv2.cvtColor(scaled_template, cv2.COLOR_BGR2GRAY)
+        use_sqdiff = float(template_gray.std()) < 1.0
+        cv_method = cv2.TM_SQDIFF_NORMED if use_sqdiff else cv2.TM_CCOEFF_NORMED
+        values = cv2.matchTemplate(screen_gray, template_gray, cv_method)
+        min_value, max_value, min_location, max_location = cv2.minMaxLoc(values)
+        confidence = 1.0 - float(min_value) if use_sqdiff else float(max_value)
+        top_left = min_location if use_sqdiff else max_location
+        width = int(scaled_template.shape[1])
+        height = int(scaled_template.shape[0])
+        bbox = (int(top_left[0]), int(top_left[1]), width, height)
+        candidate = MatchResult(
+            found=confidence >= threshold,
+            confidence=confidence,
+            bbox=bbox,
+            click_point=click_point_from_match(bbox, click_offset_ratio),
+            method=MATCH_OPENCV_TEMPLATE,
+            message=""
+            if confidence >= threshold
+            else (
+                f"OpenCV template confidence {confidence:.3f} below {threshold:.3f} "
+                f"at scale {scale:.2f}."
+            ),
+        )
+        if best is None or candidate.confidence > best.confidence:
+            best = candidate
+        scale += scale_step
+    if best is None:
+        return MatchResult(
+            False,
+            0.0,
+            method=MATCH_OPENCV_TEMPLATE,
+            message="Template is larger than screen for all OpenCV scales.",
+        )
+    return best
 
 
 def match_orb(
@@ -1326,6 +1710,15 @@ def match_orb(
         method=MATCH_ORB,
         message="" if found else f"ORB confidence {confidence:.3f} below {threshold:.3f}.",
     )
+
+
+def _resize_template_for_match(template_image: Any, scale: float) -> Any:
+    if abs(scale - 1.0) < 1e-9:
+        return template_image
+    cv2 = _require_cv2()
+    width = max(4, round(template_image.shape[1] * scale))
+    height = max(4, round(template_image.shape[0] * scale))
+    return cv2.resize(template_image, (width, height), interpolation=cv2.INTER_AREA)
 
 
 def dry_run_script(
@@ -1415,9 +1808,11 @@ def _execute_script(
     context = {
         "parameters": _resolve_runtime_parameters(script.parameters, runtime_parameters),
         "variables": dict(script.variables),
+        "loop_counts": {},
         "results": [],
         "subflows": {subflow.id: subflow for subflow in script.subflows},
         "artifacts": artifacts,
+        "on_log": log_sink,
         "on_event": on_event,
         "coordinate_fallback_enabled": bool(script.settings.get("allow_coordinate_fallback", True))
         and not workflow_edited,
@@ -1467,13 +1862,19 @@ def _execute_workflow(
     context: dict[str, Any],
     workflow_name: str,
 ) -> None:
+    screen_provider = _screen_provider_for_workflow(workflow, screen_provider)
     node_map = {str(node["id"]): node for node in workflow.get("nodes", []) if "id" in node}
     if not node_map:
         return
     edge_index = _workflow_edge_index(workflow.get("edges", []))
     current_node_id = _workflow_entry_id(workflow, node_map, workflow.get("edges", []))
     executed_steps = 0
-    max_steps = max(1000, len(node_map) * 100)
+    configured_loop_steps = sum(
+        max(0, int(node.get("loop_count") or 0))
+        for node in node_map.values()
+        if _workflow_node_kind(node) == NODE_LOOP
+    )
+    max_steps = max(1000, len(node_map) * 100 + configured_loop_steps * max(2, len(node_map)))
     while current_node_id:
         executed_steps += 1
         if executed_steps > max_steps:
@@ -1621,7 +2022,34 @@ def _execute_workflow(
             )
             continue
         if node_kind == NODE_LOOP:
-            branch_kind = EDGE_TRUE if _evaluate_condition_node(node, context) else EDGE_DONE
+            loop_body_id = str(node.get("loop_body_id") or "")
+            if loop_body_id:
+                subflow = context["subflows"].get(loop_body_id)
+                if subflow is None:
+                    raise PlaybackError(f"Unknown loop body: {loop_body_id}")
+                loop_count = max(0, int(node.get("loop_count") or 0))
+                for iteration in range(loop_count):
+                    _raise_if_stopped(stop_event)
+                    _log(
+                        on_log,
+                        f"{node.get('name') or current_node_id}: loop {iteration + 1}/{loop_count}",
+                    )
+                    _execute_workflow(
+                        _workflow_for_subflow_execution(subflow),
+                        script=script,
+                        anchors=anchors,
+                        project_dir=project_dir,
+                        screen_provider=screen_provider,
+                        input_controller=input_controller,
+                        stop_event=stop_event,
+                        on_log=on_log,
+                        dry_run=dry_run,
+                        context=context,
+                        workflow_name=subflow.name,
+                    )
+                branch_kind = EDGE_DONE
+            else:
+                branch_kind = _evaluate_loop_node(node, context, workflow_name)
             _emit_workflow_event(
                 context,
                 event_type="exit",
@@ -1636,6 +2064,7 @@ def _execute_workflow(
                 edge_index,
                 current_node_id,
                 branch_kind,
+                EDGE_NEXT,
                 EDGE_FALSE,
             )
             continue
@@ -1657,6 +2086,31 @@ def _execute_workflow(
                 branch_kind,
                 "default",
                 EDGE_FALSE,
+            )
+            continue
+        if node_kind == NODE_ACTIVATE_WINDOW:
+            _execute_activate_window_node(
+                node,
+                anchors=anchors,
+                stop_event=stop_event,
+                on_log=on_log,
+                dry_run=dry_run,
+            )
+            _emit_workflow_event(
+                context,
+                event_type="exit",
+                workflow_id=workflow.get("id") or workflow_name,
+                workflow_name=workflow_name,
+                node_id=current_node_id,
+                node_kind=node_kind,
+                node_name=str(node.get("name") or current_node_id),
+                status="ok",
+            )
+            current_node_id = _workflow_next_target(
+                edge_index,
+                current_node_id,
+                EDGE_NEXT,
+                EDGE_SUCCESS,
             )
             continue
         if node_kind == NODE_IMAGE_CONDITION:
@@ -1683,7 +2137,6 @@ def _execute_workflow(
                 edge_index,
                 current_node_id,
                 branch_kind,
-                EDGE_TIMEOUT,
                 EDGE_FALSE,
             )
             continue
@@ -1717,7 +2170,7 @@ def _execute_workflow(
             output_mapping = _parse_name_mapping(str(node.get("output_mapping") or ""))
             _apply_subflow_inputs(context, input_mapping)
             _execute_workflow(
-                dict(subflow.workflow, id=subflow.id),
+                _workflow_for_subflow_execution(subflow),
                 script=script,
                 anchors=anchors,
                 project_dir=project_dir,
@@ -1770,6 +2223,11 @@ def _execute_action_node(
     for action_index in action_indices:
         if action_index < 0 or action_index >= len(script.actions):
             raise PlaybackError(f"Workflow action node references invalid index: {action_index}")
+    _log(
+        on_log,
+        f"{node.get('name') or node.get('id') or 'action'}: execute actions "
+        f"{', '.join(str(index + 1) for index in action_indices)}",
+    )
     retry_counts: dict[int, int] = {}
     action_position = 0
     while action_position < len(action_indices):
@@ -1815,6 +2273,13 @@ def _execute_action_node(
             policy = _normalize_timeout_policy(action.timeout_policy)
             has_timeout_edge = bool(edge_index.get(node["id"], {}).get(EDGE_TIMEOUT))
             if not has_timeout_edge and policy == TIMEOUT_NEXT:
+                if action.type == MOVE_ANCHOR:
+                    _log(
+                        on_log,
+                        f"{action_index + 1}: move anchor timeout, mouse was not moved: {exc}",
+                    )
+                    raise exc
+                _log(on_log, f"{action_index + 1}: timeout, continuing: {exc}")
                 action_position += 1
                 continue
             target_index = action.timeout_target_index
@@ -1833,14 +2298,145 @@ def _execute_action_node(
     return _workflow_next_target(edge_index, node["id"], EDGE_SUCCESS, EDGE_NEXT)
 
 
+def _screen_provider_for_workflow(
+    workflow: dict[str, Any],
+    screen_provider: Callable[[], ScreenFrame],
+) -> Callable[[], ScreenFrame]:
+    if not _workflow_has_window_hint(workflow):
+        return screen_provider
+
+    def provider() -> ScreenFrame:
+        return capture_for_workflow(workflow, screen_provider)
+
+    return provider
+
+
+def _workflow_for_subflow_execution(subflow: WorkflowSubflow) -> dict[str, Any]:
+    workflow = dict(subflow.workflow)
+    workflow["id"] = subflow.id
+    for key in WORKFLOW_WINDOW_KEYS:
+        if workflow.get(key):
+            continue
+        value = getattr(subflow, key, None)
+        if value:
+            workflow[key] = value
+    return workflow
+
+
+def _execute_activate_window_node(
+    node: dict[str, Any],
+    *,
+    anchors: dict[str, VisualAnchor],
+    stop_event: threading.Event,
+    on_log: Callable[[str], None] | None,
+    dry_run: bool,
+) -> None:
+    anchor_id = str(node.get("anchor_id") or "")
+    anchor = anchors.get(anchor_id)
+    if anchor is None:
+        raise PlaybackError(f"Activate-window node references a missing anchor: {anchor_id}.")
+    timeout_ms = int(node.get("timeout_ms", DEFAULT_TIMEOUT_MS))
+    retry_ms = int(node.get("retry_ms", DEFAULT_RETRY_MS))
+    _log(on_log, f"{node.get('name') or 'activate_window'}: activate {anchor.name}")
+    if dry_run:
+        return
+    deadline = time.monotonic() + timeout_ms / 1000
+    while time.monotonic() <= deadline:
+        _raise_if_stopped(stop_event)
+        window = activate_window_for_anchor(anchor)
+        if window is not None:
+            _log(on_log, f"Activated window: {window.process_name} {window.title}".strip())
+            return
+        _sleep_ms(retry_ms, stop_event)
+    raise PlaybackTimeoutError(f"Window not found before timeout: {anchor.name}.")
+
+
+def _activate_anchor_window_for_click(
+    anchor: VisualAnchor,
+    *,
+    stop_event: threading.Event,
+    on_log: Callable[[str], None] | None,
+) -> bool:
+    if not (anchor.window_title or anchor.window_class or anchor.window_process):
+        return False
+    _raise_if_stopped(stop_event)
+    window = activate_window_for_anchor(anchor)
+    if window is not None:
+        _log(on_log, f"Click target window active: {window.process_name} {window.title}".strip())
+        _sleep_ms(120, stop_event)
+        return True
+    return False
+
+
+def _activate_point_window_for_click(
+    point: tuple[int, int] | None,
+    *,
+    stop_event: threading.Event,
+    on_log: Callable[[str], None] | None,
+) -> bool:
+    if point is None:
+        return False
+    _raise_if_stopped(stop_event)
+    window = activate_window_at_point(point)
+    if window is not None:
+        _log(on_log, f"Click point window active: {window.process_name} {window.title}".strip())
+        _sleep_ms(120, stop_event)
+        return True
+    return False
+
+
+def _anchor_log_label(anchor: VisualAnchor) -> str:
+    name = str(anchor.name or "").strip()
+    anchor_id = str(anchor.id or "").strip()
+    if name and anchor_id and name != anchor_id:
+        return f"'{name}' ({anchor_id})"
+    return f"'{name or anchor_id}'"
+
+
+def _anchor_for_action_match(anchor: VisualAnchor, action: RecordedAction) -> VisualAnchor:
+    if action.type != MOVE_ANCHOR or anchor.match_method != MATCH_TEMPLATE_ORB:
+        return anchor
+    return replace(
+        anchor,
+        match_method=MATCH_TEMPLATE,
+        threshold=min(anchor.threshold, 0.75),
+    )
+
+
+def _match_log_suffix(match: MatchResult | None) -> str:
+    if match is None:
+        return ""
+    parts: list[str] = []
+    if isinstance(match.confidence, (int, float)):
+        parts.append(f"confidence {match.confidence:.3f}")
+    if match.method:
+        parts.append(f"method {match.method}")
+    if match.message:
+        parts.append(match.message)
+    return f", {', '.join(parts)}" if parts else ""
+
+
 def _action_indices_for_node(node: dict[str, Any]) -> list[int]:
+    action_index = int(node.get("action_index", -1))
     raw_indices = node.get("action_indices")
     if isinstance(raw_indices, list):
-        return [int(item) for item in raw_indices]
+        indices = [int(item) for item in raw_indices]
+        return _ensure_primary_action_index(indices, action_index)
     if isinstance(raw_indices, str) and raw_indices.strip():
-        return [int(item.strip()) for item in raw_indices.split(",") if item.strip()]
-    action_index = int(node.get("action_index", -1))
+        indices = [int(item.strip()) for item in raw_indices.split(",") if item.strip()]
+        return _ensure_primary_action_index(indices, action_index)
     return [action_index] if action_index >= 0 else []
+
+
+def _ensure_primary_action_index(indices: list[int], action_index: int) -> list[int]:
+    if action_index < 0:
+        return indices
+    ordered = [action_index, *indices] if action_index not in indices else indices
+    deduped: list[int] = []
+    for index in ordered:
+        if index not in deduped:
+            deduped.append(index)
+    return deduped
 
 
 def _perform_recorded_action(
@@ -1894,7 +2490,7 @@ def _perform_recorded_action(
         raise PlaybackError(f"Unsupported action type: {action.type}")
     if action.anchor_id is None or action.anchor_id not in anchors:
         raise PlaybackError(f"Action {step_number} references a missing anchor.")
-    anchor = anchors[action.anchor_id]
+    anchor = _anchor_for_action_match(anchors[action.anchor_id], action)
     if dry_run:
         frame = screen_provider()
         match = match_anchor_with_parent(
@@ -1956,6 +2552,37 @@ def _perform_recorded_action(
         if action.type == CLICK_ANCHOR and context.get("coordinate_fallback_enabled"):
             fallback_point = _fallback_point_for_action(action)
             if fallback_point is not None:
+                _log(
+                    on_log,
+                    f"{step_number}: image timeout for anchor {_anchor_log_label(anchor)}, "
+                    f"coordinate fallback at {fallback_point}",
+                )
+                click_point = _jitter_click_point(
+                    fallback_point,
+                    int(context.get("click_jitter_px", 0)),
+                )
+                settle_ms = _click_settle_ms(action.delay_ms, action_started_at)
+                if not _activate_anchor_window_for_click(
+                    anchor,
+                    stop_event=stop_event,
+                    on_log=on_log,
+                ):
+                    _activate_point_window_for_click(
+                        click_point,
+                        stop_event=stop_event,
+                        on_log=on_log,
+                    )
+                _click_input_controller(
+                    input_controller,
+                    click_point,
+                    action.button or "left",
+                    settle_ms=settle_ms,
+                    stop_event=stop_event,
+                )
+                _log(
+                    on_log,
+                    f"{step_number}: fallback click sent for anchor {_anchor_log_label(anchor)}",
+                )
                 _emit_coordinate_fallback_event(
                     context,
                     anchor=anchor,
@@ -1964,21 +2591,6 @@ def _perform_recorded_action(
                     click_point=fallback_point,
                     message=str(exc),
                 )
-                _log(
-                    on_log,
-                    f"{step_number}: image timeout, coordinate fallback at {fallback_point}",
-                )
-                _click_input_controller(
-                    input_controller,
-                    _jitter_click_point(
-                        fallback_point,
-                        int(context.get("click_jitter_px", 0)),
-                    ),
-                    action.button or "left",
-                    settle_ms=_click_settle_ms(action.delay_ms, action_started_at),
-                    stop_event=stop_event,
-                )
-                _log(on_log, f"{step_number}: fallback click sent")
                 return _evaluate_post_checks(
                     action,
                     action_index=action_index,
@@ -1990,6 +2602,36 @@ def _perform_recorded_action(
                     context=context,
                     dry_run=False,
                 )
+        if (
+            action.type == MOVE_ANCHOR
+            and exc.match is not None
+            and exc.frame is not None
+            and exc.match.click_point is not None
+            and exc.match.confidence >= MOVE_ANCHOR_LOW_CONFIDENCE_THRESHOLD
+        ):
+            move_point = _add_points(_move_point_from_match(exc.match, action), exc.frame.origin)
+            if move_point is None:
+                raise PlaybackError(f"Action {step_number} move target point is missing.") from exc
+            _log(
+                on_log,
+                f"{step_number}: low-confidence move anchor {_anchor_log_label(anchor)} "
+                f"accepted at {move_point}, confidence {exc.match.confidence:.3f}",
+            )
+            move_to = getattr(input_controller, "move_to", None)
+            if not callable(move_to):
+                raise PlaybackError("Input controller does not support mouse movement.") from exc
+            move_to(move_point)
+            _emit_anchor_event(
+                context,
+                anchor=anchor,
+                action_index=action_index,
+                action_type=action.type,
+                ok=True,
+                match=exc.match,
+                frame_origin=exc.frame.origin,
+                message=f"Accepted low-confidence move candidate after timeout: {exc}",
+            )
+            return None
         _emit_anchor_event(
             context,
             anchor=anchor,
@@ -2002,44 +2644,67 @@ def _perform_recorded_action(
         )
         raise
     point = _add_points(match.click_point, frame.origin)
-    _emit_anchor_event(
-        context,
-        anchor=anchor,
-        action_index=action_index,
-        action_type=action.type,
-        ok=True,
-        match=match,
-        frame_origin=frame.origin,
+    if action.type != CLICK_ANCHOR:
+        _emit_anchor_event(
+            context,
+            anchor=anchor,
+            action_index=action_index,
+            action_type=action.type,
+            ok=True,
+            match=match,
+            frame_origin=frame.origin,
+        )
+    _log(
+        on_log,
+        f"{step_number}: found anchor {_anchor_log_label(anchor)} at {point}"
+        f"{_match_log_suffix(match)}",
     )
-    _log(on_log, f"{step_number}: found anchor at {point}")
     if action.type == MOVE_ANCHOR:
         move_point = _add_points(_move_point_from_match(match, action), frame.origin)
         if move_point is None:
             raise PlaybackError(f"Action {step_number} move target point is missing.")
-        _log(on_log, f"{step_number}: move mouse to {move_point}")
+        _log(
+            on_log,
+            f"{step_number}: move mouse to {move_point} for anchor {_anchor_log_label(anchor)}",
+        )
         move_to = getattr(input_controller, "move_to", None)
         if not callable(move_to):
             raise PlaybackError("Input controller does not support mouse movement.")
         move_to(move_point)
         return None
     if action.type == CLICK_ANCHOR:
+        click_point = _jitter_click_point(
+            point,
+            int(context.get("click_jitter_px", 0)),
+            bbox=_offset_bbox(match.bbox, frame.origin),
+        )
+        settle_ms = _click_settle_ms(action.delay_ms, action_started_at)
+        if not _activate_anchor_window_for_click(anchor, stop_event=stop_event, on_log=on_log):
+            _activate_point_window_for_click(click_point, stop_event=stop_event, on_log=on_log)
         _log(
             on_log,
-            f"{step_number}: click {action.button or 'left'} at {point}, "
+            f"{step_number}: click {action.button or 'left'} anchor "
+            f"{_anchor_log_label(anchor)} at {point}, "
+            f"target {click_point}, offset {anchor.click_offset_ratio}, "
             f"settle {action.delay_ms} ms",
         )
         _click_input_controller(
             input_controller,
-            _jitter_click_point(
-                point,
-                int(context.get("click_jitter_px", 0)),
-                bbox=_offset_bbox(match.bbox, frame.origin),
-            ),
+            click_point,
             action.button or "left",
-            settle_ms=_click_settle_ms(action.delay_ms, action_started_at),
+            settle_ms=settle_ms,
             stop_event=stop_event,
         )
-        _log(on_log, f"{step_number}: click sent")
+        _log(on_log, f"{step_number}: click sent for anchor {_anchor_log_label(anchor)}")
+        _emit_anchor_event(
+            context,
+            anchor=anchor,
+            action_index=action_index,
+            action_type=action.type,
+            ok=True,
+            match=match,
+            frame_origin=frame.origin,
+        )
         return _evaluate_post_checks(
             action,
             action_index=action_index,
@@ -2103,6 +2768,10 @@ def _evaluate_post_checks(
                     stop_event,
                 )
         except PlaybackTimeoutError as exc:
+            _log(
+                on_log,
+                f"{action_index + 1}: post-check missed {_anchor_log_label(anchor)}: {exc}",
+            )
             _emit_anchor_event(
                 context,
                 anchor=anchor,
@@ -2124,18 +2793,97 @@ def _evaluate_post_checks(
             frame_origin=frame.origin,
         )
         edge = str(post_check.get("edge") or post_check.get("id") or EDGE_SUCCESS)
-        _log(on_log, f"{action_index + 1}: post-check matched {anchor.name}, edge {edge}")
+        _log(
+            on_log,
+            f"{action_index + 1}: post-check matched {_anchor_log_label(anchor)}"
+            f"{_match_log_suffix(match)}, edge {edge}",
+        )
         return edge
-    _log(on_log, f"{action_index + 1}: no post-check matched")
+    labels = [
+        _anchor_log_label(anchors[str(item.get("anchor_id") or "")])
+        for item in action.post_checks
+        if str(item.get("anchor_id") or "") in anchors
+    ]
+    suffix = f": {', '.join(labels)}" if labels else ""
+    _log(on_log, f"{action_index + 1}: no post-check matched{suffix}")
     return EDGE_POST_UNMATCHED
 
 
 def _evaluate_condition_node(node: dict[str, Any], context: dict[str, Any]) -> bool:
+    expression = str(node.get("condition_expression") or "").strip()
+    if expression:
+        return _evaluate_condition_expression(expression, context)
+    conditions = _condition_list_from_node(node)
+    if conditions:
+        return _evaluate_condition_list(conditions, context)
     source_type = str(node.get("source_type") or "parameter")
     source_name = str(node.get("source_name") or node.get("parameter_id") or "")
     operator = str(node.get("operator") or "truthy")
     expected_value = node.get("value")
     current_value = _condition_source_value(source_type, source_name, context)
+    return _evaluate_single_condition_value(current_value, operator, expected_value)
+
+
+def _evaluate_loop_node(
+    node: dict[str, Any],
+    context: dict[str, Any],
+    workflow_name: str,
+) -> str:
+    node_id = str(node.get("id") or "")
+    loop_count = max(0, int(node.get("loop_count") or 0))
+    key = f"{workflow_name}:{node_id}"
+    loop_counts = context.setdefault("loop_counts", {})
+    current_count = int(loop_counts.get(key, 0))
+    if current_count < loop_count:
+        loop_counts[key] = current_count + 1
+        return EDGE_TRUE
+    loop_counts[key] = 0
+    return EDGE_DONE
+
+
+def _condition_list_from_node(node: dict[str, Any]) -> list[dict[str, Any]]:
+    raw_value = node.get("conditions")
+    if isinstance(raw_value, list):
+        return [dict(item) for item in raw_value if isinstance(item, dict)]
+    if isinstance(raw_value, str) and raw_value.strip():
+        try:
+            parsed = json.loads(raw_value)
+        except json.JSONDecodeError:
+            return []
+        if isinstance(parsed, list):
+            return [dict(item) for item in parsed if isinstance(item, dict)]
+    return []
+
+
+def _evaluate_condition_list(
+    conditions: list[dict[str, Any]],
+    context: dict[str, Any],
+) -> bool:
+    result: bool | None = None
+    for condition in conditions:
+        source_type = str(condition.get("source_type") or "parameter")
+        source_name = str(condition.get("source_name") or "")
+        operator = str(condition.get("operator") or "truthy")
+        expected_value = condition.get("value")
+        current_value = _condition_source_value(source_type, source_name, context)
+        condition_result = _evaluate_single_condition_value(
+            current_value,
+            operator,
+            expected_value,
+        )
+        if result is None:
+            result = condition_result
+            continue
+        joiner = str(condition.get("join") or "and").lower()
+        result = (result or condition_result) if joiner == "or" else (result and condition_result)
+    return bool(result)
+
+
+def _evaluate_single_condition_value(
+    current_value: Any,
+    operator: str,
+    expected_value: Any,
+) -> bool:
     if operator == "equals":
         return str(current_value) == str(expected_value)
     if operator == "not_equals":
@@ -2155,6 +2903,62 @@ def _evaluate_condition_node(node: dict[str, Any], context: dict[str, Any]) -> b
     if operator == "falsy":
         return not bool(current_value)
     return bool(current_value)
+
+
+def _evaluate_condition_expression(expression: str, context: dict[str, Any]) -> bool:
+    try:
+        tree = ast.parse(expression, mode="eval")
+        return bool(_eval_condition_ast(tree.body, context))
+    except Exception as exc:  # noqa: BLE001 - surface bad user expressions clearly.
+        raise PlaybackError(f"Invalid condition expression '{expression}': {exc}") from exc
+
+
+def _eval_condition_ast(node: ast.AST, context: dict[str, Any]) -> Any:
+    if isinstance(node, ast.BoolOp):
+        values = [_eval_condition_ast(value, context) for value in node.values]
+        if isinstance(node.op, ast.And):
+            return all(bool(value) for value in values)
+        if isinstance(node.op, ast.Or):
+            return any(bool(value) for value in values)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return not bool(_eval_condition_ast(node.operand, context))
+    if isinstance(node, ast.Compare):
+        left = _eval_condition_ast(node.left, context)
+        for operator, comparator in zip(node.ops, node.comparators, strict=True):
+            right = _eval_condition_ast(comparator, context)
+            if not _eval_ast_compare(left, operator, right):
+                return False
+            left = right
+        return True
+    if isinstance(node, ast.Name):
+        return _lookup_context_name(context, node.id)
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "value":
+        if len(node.args) != 1:
+            raise ValueError("value() expects exactly one name")
+        return _lookup_context_name(context, str(_eval_condition_ast(node.args[0], context)))
+    raise ValueError(f"unsupported expression element: {type(node).__name__}")
+
+
+def _eval_ast_compare(left: Any, operator: ast.cmpop, right: Any) -> bool:
+    if isinstance(operator, ast.Eq):
+        return str(left) == str(right)
+    if isinstance(operator, ast.NotEq):
+        return str(left) != str(right)
+    if isinstance(operator, ast.Gt):
+        return _compare_numbers(left, right, ">")
+    if isinstance(operator, ast.Lt):
+        return _compare_numbers(left, right, "<")
+    if isinstance(operator, ast.GtE):
+        return _compare_numbers(left, right, ">=")
+    if isinstance(operator, ast.LtE):
+        return _compare_numbers(left, right, "<=")
+    if isinstance(operator, ast.In):
+        return str(left) in str(right)
+    if isinstance(operator, ast.NotIn):
+        return str(left) not in str(right)
+    raise ValueError(f"unsupported comparison operator: {type(operator).__name__}")
 
 
 def _evaluate_switch_node(node: dict[str, Any], context: dict[str, Any]) -> str:
@@ -2182,8 +2986,14 @@ def _evaluate_image_condition_node(
     if not anchor_id or anchor_id not in anchors:
         raise PlaybackError(f"Image condition references a missing anchor: {anchor_id}")
     anchor = anchors[anchor_id]
+    node_name = str(node.get("name") or node.get("id") or "image_condition")
+    on_log = context.get("on_log")
     timeout_ms = int(node.get("timeout_ms", DEFAULT_TIMEOUT_MS))
     retry_ms = int(node.get("retry_ms", DEFAULT_RETRY_MS))
+    _log(
+        on_log,
+        f"{node_name}: image check {_anchor_log_label(anchor)}, wait {timeout_ms} ms",
+    )
     if dry_run:
         frame = screen_provider()
         match = match_anchor_with_parent(
@@ -2201,7 +3011,13 @@ def _evaluate_image_condition_node(
             match=match,
             frame_origin=frame.origin,
         )
-        return EDGE_FOUND if match.found else EDGE_NOT_FOUND
+        branch = EDGE_FOUND if match.found else EDGE_NOT_FOUND
+        _log(
+            on_log,
+            f"{node_name}: image check {branch} {_anchor_log_label(anchor)}"
+            f"{_match_log_suffix(match)}",
+        )
+        return branch
     try:
         match, frame = _wait_for_anchor(
             anchor,
@@ -2223,7 +3039,11 @@ def _evaluate_image_condition_node(
             frame_origin=exc.frame.origin if exc.frame is not None else (0, 0),
             message=str(exc),
         )
-        return EDGE_TIMEOUT
+        _log(
+            on_log,
+            f"{node_name}: image check not_found {_anchor_log_label(anchor)}: {exc}",
+        )
+        return EDGE_NOT_FOUND
     _emit_anchor_event(
         context,
         anchor=anchor,
@@ -2232,6 +3052,11 @@ def _evaluate_image_condition_node(
         ok=True,
         match=match,
         frame_origin=frame.origin,
+    )
+    _log(
+        on_log,
+        f"{node_name}: image check found {_anchor_log_label(anchor)}"
+        f"{_match_log_suffix(match)}{f': {match.message}' if match.message else ''}",
     )
     return EDGE_FOUND
 
@@ -2243,7 +3068,7 @@ def _apply_set_variable_node(node: dict[str, Any], context: dict[str, Any]) -> N
     source_type = str(node.get("source_type") or "literal")
     if source_type == "parameter":
         value = context["parameters"].get(str(node.get("source_name") or ""))
-    elif source_type == "variable":
+    elif source_type in {"variable", "node_parameter"}:
         value = context["variables"].get(str(node.get("source_name") or ""))
     else:
         value = node.get("value")
@@ -2255,7 +3080,7 @@ def _condition_source_value(
     source_name: str,
     context: dict[str, Any],
 ) -> Any:
-    if source_type == "variable":
+    if source_type in {"variable", "node_parameter"}:
         return context["variables"].get(source_name)
     if source_type == "literal":
         return source_name
@@ -2478,6 +3303,19 @@ def _emit_workflow_event(
     artifacts: _ExecutionArtifacts | None = context.get("artifacts")
     if artifacts is not None:
         artifacts.add_event(event)
+    log_callback = context.get("on_log")
+    if log_callback is not None:
+        if event_type == "enter":
+            _log(
+                log_callback,
+                f"[workflow:{workflow_name}] enter {node_name} ({node_kind})",
+            )
+        elif event_type == "exit":
+            status_label = status or "ok"
+            _log(
+                log_callback,
+                f"[workflow:{workflow_name}] exit {node_name} ({node_kind}) -> {status_label}",
+            )
     callback = context.get("on_event")
     if callback is not None:
         callback(event)
@@ -2554,7 +3392,15 @@ def _validate_workflow_structure(
                     f"'{workflow_name}' image-condition node '{node_id}' references missing "
                     "anchor."
                 )
-        elif node_kind in {NODE_CONDITION, NODE_LOOP, NODE_SWITCH}:
+        elif node_kind == NODE_ACTIVATE_WINDOW:
+            anchor_id = str(node.get("anchor_id") or "")
+            if not anchor_id or anchor_id not in anchor_ids:
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' activate-window node '{node_id}' references missing "
+                    "anchor."
+                )
+        elif node_kind in {NODE_CONDITION, NODE_SWITCH}:
             source_name = str(node.get("source_name") or "")
             source_type = str(node.get("source_type") or "parameter")
             if source_type == "parameter" and source_name and source_name not in parameter_ids:
@@ -2576,6 +3422,13 @@ def _validate_workflow_structure(
                     "Workflow "
                     f"'{workflow_name}' subflow node '{node_id}' references unknown subflow."
                 )
+        elif node_kind == NODE_LOOP:
+            loop_body_id = str(node.get("loop_body_id") or "")
+            if loop_body_id and loop_body_id not in known_subflows:
+                issues.append(
+                    "Workflow "
+                    f"'{workflow_name}' loop node '{node_id}' references unknown loop body."
+                )
         elif node_kind == NODE_SET_VARIABLE:
             variable_name = str(node.get("variable_name") or "")
             if not variable_name:
@@ -2586,7 +3439,9 @@ def _validate_workflow_structure(
         elif node_kind not in {
             NODE_START,
             NODE_END,
+            NODE_ACTIVATE_WINDOW,
             NODE_WAIT,
+            NODE_LOOP,
             NODE_MERGE,
             NODE_SWITCH,
         }:
@@ -2611,7 +3466,8 @@ def _validate_workflow_structure(
                     f"'{workflow_name}' condition node '{node_id}' is missing a false branch."
                 )
         if node_kind == NODE_LOOP:
-            if not edge_index.get(node_id, {}).get(EDGE_TRUE):
+            loop_body_id = str(node.get("loop_body_id") or "")
+            if not loop_body_id and not edge_index.get(node_id, {}).get(EDGE_TRUE):
                 issues.append(
                     f"Workflow '{workflow_name}' loop node '{node_id}' is missing a body branch."
                 )
@@ -2692,9 +3548,13 @@ class InputController:
         self.click_current(button)
 
     def move_to(self, point: tuple[int, int]) -> None:
+        if sys.platform == "win32" and _windows_set_cursor_pos(point):
+            return
         self._mouse.position = point
 
     def click_current(self, button: str = "left") -> None:
+        if sys.platform == "win32" and _windows_mouse_click(button):
+            return
         resolved = self._resolve_button(button)
         self._mouse.press(resolved)
         time.sleep(0.08)
@@ -2735,6 +3595,34 @@ def _click_input_controller(
         click_current(button)
         return
     input_controller.click(point, button)
+
+
+def _windows_set_cursor_pos(point: tuple[int, int]) -> bool:
+    try:
+        import ctypes
+    except Exception:
+        return False
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    return bool(user32.SetCursorPos(int(point[0]), int(point[1])))
+
+
+def _windows_mouse_click(button: str) -> bool:
+    try:
+        import ctypes
+    except Exception:
+        return False
+    flags_by_button = {
+        "left": (0x0002, 0x0004),
+        "right": (0x0008, 0x0010),
+        "middle": (0x0020, 0x0040),
+    }
+    down_flag, up_flag = flags_by_button.get(button.lower(), flags_by_button["left"])
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.mouse_event(down_flag, 0, 0, 0, 0)
+    time.sleep(0.08)
+    user32.mouse_event(up_flag, 0, 0, 0, 0)
+    time.sleep(0.03)
+    return True
 
 
 def _click_settle_ms(delay_ms: int, action_started_at: float) -> int:
@@ -3511,6 +4399,7 @@ class RecorderSession:
                     self.anchor_dir,
                     crop_size=self.crop_size * INSERT_MOVE_CROP_MULTIPLIER,
                     name=f"move_{len(self.script.anchors) + 1}",
+                    match_method=MATCH_TEMPLATE,
                     window_info=window_info,
                     center_on_point=True,
                 )
@@ -3976,6 +4865,8 @@ def _wait_for_anchor(
     screen_provider: Callable[[], ScreenFrame],
     project_dir: str | Path | None,
     stop_event: threading.Event,
+    *,
+    matcher: Callable[..., MatchResult] | None = None,
 ) -> tuple[MatchResult, ScreenFrame]:
     deadline = time.monotonic() + timeout_ms / 1000
     last_message = ""
@@ -3985,12 +4876,15 @@ def _wait_for_anchor(
         _raise_if_stopped(stop_event)
         frame = capture_for_anchor(anchor, screen_provider)
         last_frame = frame
-        result = match_anchor_with_parent(
-            frame.image,
-            anchor,
-            anchors,
-            project_dir=project_dir,
-        )
+        if matcher is None:
+            result = match_anchor_with_parent(
+                frame.image,
+                anchor,
+                anchors,
+                project_dir=project_dir,
+            )
+        else:
+            result = matcher(frame.image, anchor, anchors, project_dir=project_dir)
         last_result = result
         if result.found and result.click_point is not None:
             return result, frame
@@ -4010,12 +4904,18 @@ def _start_stop_listener(stop_event: threading.Event, stop_key: str) -> Any | No
         from pynput import keyboard
     except ImportError:
         return None
+    pressed_keys: set[str] = set()
 
     def on_press(key: Any) -> None:
-        if _key_to_string(key).lower() == str(stop_key).lower():
+        normalized = _normalize_key_name(_key_to_string(key))
+        pressed_keys.add(normalized)
+        if normalized == _normalize_key_name(str(stop_key)) or {"ctrl", "end"} <= pressed_keys:
             stop_event.set()
 
-    listener = keyboard.Listener(on_press=on_press)
+    def on_release(key: Any) -> None:
+        pressed_keys.discard(_normalize_key_name(_key_to_string(key)))
+
+    listener = keyboard.Listener(on_press=on_press, on_release=on_release)
     listener.start()
     return listener
 
@@ -4061,11 +4961,22 @@ def _float_pair(value: Any, fallback: tuple[float, float]) -> tuple[float, float
 def _normalize_workflow(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {"entry": "", "nodes": [], "edges": []}
-    return {
+    workflow = {
         "entry": str(value.get("entry") or ""),
         "nodes": list(value.get("nodes", [])),
         "edges": list(value.get("edges", [])),
     }
+    if isinstance(value.get("parameters"), list):
+        workflow["parameters"] = list(value.get("parameters", []))
+    for key in WORKFLOW_WINDOW_KEYS:
+        raw_value = value.get(key)
+        if key == "window_handle":
+            handle = max(0, int(raw_value or value.get("hwnd") or 0))
+            if handle > 0:
+                workflow[key] = handle
+        elif raw_value:
+            workflow[key] = str(raw_value)
+    return workflow
 
 
 def _optional_int(value: Any) -> int | None:
@@ -4080,15 +4991,29 @@ def _optional_int_pair(value: Any) -> tuple[int, int] | None:
     return (int(value[0]), int(value[1]))
 
 
+def _optional_int_quad(value: Any) -> tuple[int, int, int, int] | None:
+    if not value:
+        return None
+    quad = (int(value[0]), int(value[1]), int(value[2]), int(value[3]))
+    return quad if any(item > 0 for item in quad) else None
+
+
 def _optional_float_pair(value: Any) -> tuple[float, float] | None:
     if not value:
         return None
     return (float(value[0]), float(value[1]))
 
 
+def _optional_float_quad(value: Any) -> tuple[float, float, float, float] | None:
+    if not value:
+        return None
+    quad = (float(value[0]), float(value[1]), float(value[2]), float(value[3]))
+    return quad if quad[2] > 0 and quad[3] > 0 else None
+
+
 def _normalize_parameter_type(value: Any) -> str:
     parameter_type = str(value or PARAM_BOOL)
-    if parameter_type in {PARAM_BOOL, PARAM_STRING, PARAM_NUMBER}:
+    if parameter_type in {PARAM_BOOL, PARAM_STRING, PARAM_NUMBER, PARAM_IMAGE}:
         return parameter_type
     return PARAM_STRING
 

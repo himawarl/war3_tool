@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from war3_tool.tools.w3x_analyzer.analyzer import MPQ, MPQ_FILE_EXISTS
 from war3_tool.tools.w3x_analyzer.service import discover_maps, normalize_map_paths
 
 
@@ -41,3 +42,21 @@ def test_discover_maps_recurses_for_w3x_and_w3m(workspace_tmp_path: Path) -> Non
     result = discover_maps(workspace_tmp_path)
 
     assert result == [first.resolve(), second.resolve()]
+
+
+def test_mpq_table_offset_supports_32_bit_wrapped_negative_offsets() -> None:
+    mpq = MPQ.__new__(MPQ)
+    mpq.header_offset = 2560
+    mpq.data = b"\0" * 4096
+
+    assert mpq._table_offset(0xFFFFFBA0) == 1440
+
+
+def test_mpq_read_block_reads_small_uncompressed_file_without_sector_table() -> None:
+    mpq = MPQ.__new__(MPQ)
+    mpq.header_offset = 0
+    mpq.block_size = 4096
+    mpq.data = b"abc"
+    mpq.block_table = [(0, 1, 1, MPQ_FILE_EXISTS)]
+
+    assert mpq.read_block(0) == b"a"
