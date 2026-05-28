@@ -73,7 +73,6 @@ match_mode = "color"
 desc = "异界邀请函 3 张"
 template = "war3_异界邀请函3张.png"
 region = "30.86%,25.09%,29.01%,37.70%"
-threshold = 0.9
 loop_count = 5
 match_mode = "color"
 

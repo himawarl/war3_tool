@@ -26,19 +26,16 @@ clear_confirm_delay_minutes = 30
 desc = "点击开始游戏"
 template = "开始游戏.png"
 region = "28.09%,21.16%,67.24%,65.71%"
-threshold = 0.9
-
+c
 [steps.difficulty_49]
 desc = "选择难度 49"
 template = "难度49_4.png"
 region = "36.18%,59.64%,26.38%,23.76%"
-threshold = 0.9
 
 [steps.magic_tower]
 desc = "点击魔塔"
 template = "war3_魔塔.png"
 region = "40.92%,17.82%,38.42%,55.88%"
-threshold = 0.9
 loop_count = 5
 
 [steps.weapon_card]
@@ -66,7 +63,6 @@ loop_count = 5
 desc = "点击魔化图标"
 template = "war3_魔化_3.png"
 region = "32.17%,15.76%,27.57%,41.94%"
-threshold = 0.9
 loop_count = 5
 
 [steps.magic_npc]
