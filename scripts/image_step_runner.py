@@ -835,24 +835,35 @@ def _run_flow_actions(
         control = None
         for repeat_index in range(1, repeat + 1):
             repeated_label = label if repeat == 1 else f"{label}.{repeat_index}/{repeat}"
-            with runtime.lock:
-                control = _run_flow_action_once(
-                    automation,
-                    runner,
-                    steps,
-                    groups,
-                    action,
-                    action_type,
-                    repeated_label,
-                    action_number,
-                    params,
-                    default_delay_ms,
-                    template_dir,
-                    flow_dir,
-                    rules,
-                    window_context,
-                    runtime,
-                )
+            try:
+                with runtime.lock:
+                    control = _run_flow_action_once(
+                        automation,
+                        runner,
+                        steps,
+                        groups,
+                        action,
+                        action_type,
+                        repeated_label,
+                        action_number,
+                        params,
+                        default_delay_ms,
+                        template_dir,
+                        flow_dir,
+                        rules,
+                        window_context,
+                        runtime,
+                    )
+            except Exception as exc:  # noqa: BLE001 - flows keep running unless explicitly stopped.
+                policy, target = _failure_policy(action)
+                runner.on_log(f"[flow] {repeated_label}: action failed, policy={policy}: {exc}")
+                if policy == "stop":
+                    raise
+                if policy == "goto" and target:
+                    control = {"goto": target}
+                else:
+                    control = None
+                break
             if control is not None:
                 break
             if delay_ms > 0:

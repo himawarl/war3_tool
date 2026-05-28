@@ -209,88 +209,9 @@ step = "helmet_card"
 delay_ms = "{after_cards_delay_ms}"
 
 [[actions]]
-desc = "点击魔化图标"
-type = "click_step"
-step = "magic_icon"
-delay_ms = "{after_magic_delay_ms}"
-
-[[actions]]
-desc = "点击魔化 NPC"
-type = "click_step"
-step = "magic_npc"
-delay_ms = "{after_magic_delay_ms}"
-
-[[actions]]
-desc = "点击勇气 1"
-type = "click_step"
-step = "courage_1"
-delay_ms = "{courage_delay_ms}"
-
-[[actions]]
-desc = "点击勇气 2"
-type = "click_step"
-step = "courage_2"
-delay_ms = "{courage_delay_ms}"
-
-[[actions]]
-desc = "点击勇气 3"
-type = "click_step"
-step = "courage_3"
-delay_ms = "{courage_delay_ms}"
-
-[[actions]]
-desc = "勇气第一页完成，点击下一页"
-type = "click_step"
-step = "courage_next_page"
-delay_ms = "{after_courage_page_delay_ms}"
-
-[[actions]]
-desc = "点击勇气 4"
-type = "click_step"
-step = "courage_4"
-delay_ms = "{courage_delay_ms}"
-
-[[actions]]
-desc = "点击勇气 5"
-type = "click_step"
-step = "courage_5"
-delay_ms = "{courage_delay_ms}"
-
-[[actions]]
-desc = "点击勇气 6"
-type = "click_step"
-step = "courage_6"
-delay_ms = "{courage_delay_ms}"
-
-[[actions]]
-desc = "勇气第二页完成，点击下一页"
-type = "click_step"
-step = "courage_next_page"
-delay_ms = "{after_courage_page_delay_ms}"
-
-[[actions]]
-desc = "点击勇气 7"
-type = "click_step"
-step = "courage_7"
-delay_ms = "{courage_delay_ms}"
-
-[[actions]]
-desc = "点击勇气 8"
-type = "click_step"
-step = "courage_8"
-delay_ms = "{courage_delay_ms}"
-
-[[actions]]
-desc = "点击勇气 9"
-type = "click_step"
-step = "courage_9"
-delay_ms = "{courage_delay_ms}"
-
-[[actions]]
-desc = "勇气点击完成，按 F1"
-type = "key"
-key = "f1"
-delay_ms = "{after_f1_delay_ms}"
+desc = "执行魔化流程"
+type = "flow"
+flow = "kk_war3_魔化.toml"
 
 [[actions]]
 desc = "记录通关时间锚点"

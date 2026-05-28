@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,8 @@ from war3_tool.tools.image_finder.service import (
 
 Rect = tuple[int, int, int, int]
 Point = tuple[int, int]
+FALLBACK_THRESHOLD = 0.75
+FALLBACK_ATTEMPTS = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +114,15 @@ def template_target_from_step(
             scale_step=config.scale_step,
             match_mode=config.match_mode,
         ),
+    )
+
+
+def _fallback_target(target: TemplateTarget) -> TemplateTarget | None:
+    if target.options.threshold <= FALLBACK_THRESHOLD:
+        return None
+    return replace(
+        target,
+        options=replace(target.options, threshold=FALLBACK_THRESHOLD),
     )
 
 
@@ -251,6 +262,15 @@ class ImageAutomation:
             self._sleep(max(0.01, target.options.interval_s))
         if last_result is None:
             last_result = self.find(target)
+        fallback_target = _fallback_target(target)
+        if not last_result.found and fallback_target is not None:
+            for _attempt in range(FALLBACK_ATTEMPTS):
+                fallback_result = self.find(fallback_target)
+                if fallback_result.match.confidence > last_result.match.confidence:
+                    last_result = fallback_result
+                if fallback_result.found:
+                    return fallback_result
+                self._sleep(max(0.01, fallback_target.options.interval_s))
         return last_result
 
     def click(

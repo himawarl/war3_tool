@@ -97,6 +97,7 @@ type = "clear_exclusions"
 desc = "打开黑市商店"
 type = "click_step"
 step = "black_shop"
+on_failure = "goto:shop_missing"
 delay_ms = 800
 
 [[actions]]
@@ -263,4 +264,9 @@ delay_ms = 300
 
 [[actions]]
 desc = "黑市流程结束"
+type = "stop"
+
+[[actions]]
+id = "shop_missing"
+desc = "没有识别到黑市商店，跳过黑市流程"
 type = "stop"

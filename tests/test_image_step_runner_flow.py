@@ -1,6 +1,7 @@
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,7 +11,12 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import scripts.image_step_runner as image_step_runner  # noqa: E402
 from scripts.image_step_runner import _FlowRuntime, _run_flow_actions  # noqa: E402
-from war3_tool.automation import ImageAutomation, SourceFrame  # noqa: E402
+from war3_tool.automation import (  # noqa: E402
+    FindOptions,
+    ImageAutomation,
+    SourceFrame,
+    TemplateTarget,
+)
 
 
 class _FakeAutomation:
@@ -192,6 +198,91 @@ def test_process_missing_can_stop_without_refreshing_window(
     )
 
     assert automation.events == []
+
+
+def test_flow_action_error_defaults_to_next(tmp_path: Path) -> None:
+    automation = _FakeAutomation()
+
+    _run_flow_actions(
+        automation,
+        _FakeRunner(),
+        {},
+        [
+            {
+                "type": "key",
+            },
+            {
+                "type": "key",
+                "key": "b",
+            },
+        ],
+        {},
+        {},
+        default_delay_ms=0,
+        template_dir=tmp_path,
+        flow_dir=tmp_path,
+    )
+
+    assert automation.events == ["key:b"]
+
+
+def test_flow_action_error_can_use_fallback_goto(tmp_path: Path) -> None:
+    automation = _FakeAutomation()
+
+    _run_flow_actions(
+        automation,
+        _FakeRunner(),
+        {},
+        [
+            {
+                "type": "key",
+                "on_failure": "goto:recover",
+            },
+            {
+                "type": "key",
+                "key": "a",
+            },
+            {
+                "id": "recover",
+                "type": "key",
+                "key": "b",
+            },
+        ],
+        {},
+        {},
+        default_delay_ms=0,
+        template_dir=tmp_path,
+        flow_dir=tmp_path,
+    )
+
+    assert automation.events == ["key:b"]
+
+
+def test_image_wait_falls_back_to_lower_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
+    automation = ImageAutomation()
+    target = TemplateTarget(
+        name="sample",
+        image_path=Path("missing.png"),
+        options=FindOptions(threshold=0.9, timeout_s=0, interval_s=0.01),
+    )
+    thresholds: list[float] = []
+
+    def fake_find(current_target: TemplateTarget):
+        thresholds.append(current_target.options.threshold)
+        found = current_target.options.threshold <= 0.75
+        confidence = 0.8 if found else 0.7
+        return SimpleNamespace(
+            found=found,
+            match=SimpleNamespace(confidence=confidence),
+        )
+
+    monkeypatch.setattr(automation, "find", fake_find)
+
+    result = automation.wait(target)
+
+    assert result.found
+    assert thresholds[-1] == 0.75
+    assert thresholds.count(0.75) == 1
 
 
 def test_wanjie_equipment_select_uses_rule_priority(tmp_path: Path) -> None:
