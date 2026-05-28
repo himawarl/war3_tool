@@ -20,10 +20,10 @@ from war3_tool.automation import (
 from war3_tool.tools.image_finder.service import (
     ImageFindStepConfig,
     WindowTarget,
-    ensure_template_image_dir,
     foreground_window,
     list_windows,
     read_image,
+    resolve_template_image_dir,
     runtime_base_dir,
     window_from_handle,
 )
@@ -81,7 +81,6 @@ def main() -> None:
     )
     parser.add_argument(
         "--template-dir",
-        default=str(ensure_template_image_dir()),
         help="Directory containing template images referenced by step TOML files.",
     )
     parser.add_argument(
@@ -117,9 +116,11 @@ def main() -> None:
     actions = args.action or []
     source_provider = _offline_source_provider(args.source_image, args.source_region)
     if args.flow:
+        flow_path = Path(args.flow)
+        template_dir = resolve_template_image_dir(args.template_dir, workflow_dir=flow_path.parent)
         steps, flow_actions, flow_groups, default_delay_ms, params, flow_config = _load_flow(
-            args.flow,
-            Path(args.template_dir),
+            flow_path,
+            template_dir,
             overrides=_parse_param_overrides(args.param),
         )
         window_role = args.window_role or flow_config.get("window_role")
@@ -158,8 +159,8 @@ def main() -> None:
             flow_groups,
             params,
             default_delay_ms=default_delay_ms,
-            template_dir=Path(args.template_dir),
-            flow_dir=Path(args.flow).parent,
+            template_dir=template_dir,
+            flow_dir=flow_path.parent,
             rules=_flow_rules(flow_config),
             window_context={
                 "pname": args.pname or flow_config.get("pname", ""),
@@ -191,10 +192,12 @@ def main() -> None:
     )
     if not args.step:
         parser.error("--step is required unless --flow is provided")
+    step_workflow_dir = Path(args.step[0]).parent if args.step else None
+    template_dir = resolve_template_image_dir(args.template_dir, workflow_dir=step_workflow_dir)
     steps = [
         step_from_toml(
             step_path,
-            template_dir=args.template_dir,
+            template_dir=template_dir,
             action=actions[index] if index < len(actions) else "find",
         )
         for index, step_path in enumerate(args.step)

@@ -37,7 +37,7 @@ from war3_tool.automation import (  # noqa: E402
     StepRunner,
 )
 from war3_tool.tools.image_finder.service import (  # noqa: E402
-    ensure_template_image_dir,
+    resolve_template_image_dir,
     runtime_base_dir,
 )
 
@@ -62,7 +62,6 @@ def main() -> None:
     )
     parser.add_argument(
         "--template-dir",
-        default=str(ensure_template_image_dir()),
         help="Directory containing template images referenced by flow TOML files.",
     )
     parser.add_argument(
@@ -120,10 +119,13 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    template_dir = Path(args.template_dir)
     workflow = _load_workflow_dir(args.flow_dir)
     if not workflow:
         parser.error(f"--flow-dir with {WORKFLOW_FILE_NAME} is required")
+    template_dir = resolve_template_image_dir(
+        args.template_dir,
+        workflow_dir=workflow["_workflow_dir"],
+    )
     workflow_control = _workflow_control(workflow)
     flow_paths = _flow_paths_from_args(args, workflow)
     flow_order = _flow_order_from_workflow(workflow)

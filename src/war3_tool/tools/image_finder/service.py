@@ -114,6 +114,20 @@ def ensure_template_image_dir(base_dir: str | Path | None = None) -> Path:
     return target
 
 
+def resolve_template_image_dir(
+    template_dir: str | Path | None = None,
+    *,
+    workflow_dir: str | Path | None = None,
+) -> Path:
+    if template_dir:
+        return Path(template_dir)
+    if workflow_dir:
+        candidate = Path(workflow_dir) / TEMPLATE_IMAGE_DIR_NAME
+        if candidate.exists():
+            return candidate
+    return ensure_template_image_dir()
+
+
 def sanitize_template_name(name: str, fallback: str = _DEFAULT_TEMPLATE_PREFIX) -> str:
     cleaned = _INVALID_FILENAME_CHARS.sub("_", name).strip().strip(".")
     cleaned = re.sub(r"\s+", " ", cleaned)

@@ -27,14 +27,16 @@ runtime/
       kk_bsyzz/
         workflow.toml
         *.toml
-    template_images/
-      *.png
+        template_images/
+          *.png
     debug_previews/
 ```
 
 这种布局下，执行器默认会把 `bin\..` 当作运行根目录：
 
-- 默认模板图片目录：`runtime\asserts\template_images`
+- 回退模板图片目录：`runtime\asserts\template_images`
+- 如果流程目录内存在 `template_images`，优先使用：`runtime\asserts\image_steps\kk_bsyzz\template_images`
+- 旧流程没有自带图片目录时，才回退到：`runtime\asserts\template_images`
 - 默认调试预览目录：`runtime\asserts\debug_previews`
 - 流程目录仍然由外部程序传入，避免在代码里写死具体流程包。
 
@@ -132,10 +134,12 @@ group = "存档"
 
 ## 模板图片目录
 
-默认模板图片目录：
+默认模板图片目录按下面顺序解析：
 
 ```text
-asserts/template_images
+1. 命令行 --template-dir 指定的目录
+2. 流程目录下的 template_images，例如 kk_bsyzz/template_images
+3. 运行根目录下的 asserts/template_images
 ```
 
 如果外部程序把模板图片放在其他目录，需要传：
@@ -151,14 +155,14 @@ runtime/
   kk_bsyzz/
     workflow.toml
     *.toml
-  template_images/
-    *.png
+    template_images/
+      *.png
 ```
 
 然后调用：
 
 ```powershell
-war3-tool-runner.exe --flow-dir F:\runtime\kk_bsyzz --template-dir F:\runtime\template_images
+war3-tool-runner.exe --flow-dir F:\runtime\kk_bsyzz
 ```
 
 ## 全局参数

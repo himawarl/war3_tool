@@ -12,7 +12,7 @@ from pathlib import Path
 from war3_tool.automation import AutomationStep, ImageAutomation, template_target_from_step
 from war3_tool.tools.image_finder.service import (
     ImageFindStepConfig,
-    ensure_template_image_dir,
+    resolve_template_image_dir,
     runtime_base_dir,
 )
 
@@ -51,7 +51,6 @@ def main() -> None:
     parser.add_argument("--hwnd", required=True, help="Target window handle, decimal or 0x hex.")
     parser.add_argument(
         "--template-dir",
-        default=str(ensure_template_image_dir()),
         help="Directory containing template images referenced by step TOML files.",
     )
     parser.add_argument(
@@ -92,7 +91,10 @@ def main() -> None:
         activate_on_start=True,
     )
     debug_dir = Path(args.debug_dir)
-    template_dir = Path(args.template_dir)
+    template_dir = resolve_template_image_dir(
+        args.template_dir,
+        workflow_dir=Path(args.flow).parent,
+    )
 
     run_create_password_room(
         automation,
@@ -115,7 +117,7 @@ def run_create_password_room(
     branch_timeout: float = 1.2,
     dry_branch: bool = False,
 ) -> str:
-    template_dir = Path(template_dir) if template_dir is not None else ensure_template_image_dir()
+    template_dir = resolve_template_image_dir(template_dir, workflow_dir=Path(flow_path).parent)
     debug_dir = (
         Path(debug_dir)
         if debug_dir is not None

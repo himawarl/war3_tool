@@ -16,6 +16,7 @@ from war3_tool.tools.image_finder.service import (
     next_template_image_name,
     offset_match,
     read_image,
+    resolve_template_image_dir,
     sanitize_template_name,
     save_image_find_step,
     unique_template_image_path,
@@ -100,6 +101,25 @@ def test_template_image_dir_is_prepared(tmp_path) -> None:
 
     assert target == tmp_path / "asserts" / "template_images"
     assert target.is_dir()
+
+
+def test_resolve_template_image_dir_prefers_workflow_local_images(tmp_path) -> None:
+    workflow_dir = tmp_path / "kk_bsyzz"
+    template_dir = workflow_dir / "template_images"
+    template_dir.mkdir(parents=True)
+
+    assert resolve_template_image_dir(workflow_dir=workflow_dir) == template_dir
+
+
+def test_resolve_template_image_dir_uses_explicit_path_first(tmp_path) -> None:
+    workflow_template_dir = tmp_path / "kk_bsyzz" / "template_images"
+    workflow_template_dir.mkdir(parents=True)
+    explicit_template_dir = tmp_path / "custom_images"
+
+    assert (
+        resolve_template_image_dir(explicit_template_dir, workflow_dir=workflow_template_dir.parent)
+        == explicit_template_dir
+    )
 
 
 def test_next_template_image_name_uses_daily_sequence(tmp_path) -> None:
