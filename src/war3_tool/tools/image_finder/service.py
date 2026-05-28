@@ -164,8 +164,18 @@ def load_image_find_step(path: str | Path) -> ImageFindStepConfig:
         template=Path(template).name,
         region=str(data.get("region") or ""),
         threshold=float(data.get("threshold", DEFAULT_STEP_THRESHOLD)),
-        loop_count=int(data.get("loop_count", DEFAULT_STEP_LOOP_COUNT)),
-        interval_ms=int(data.get("interval_ms", DEFAULT_STEP_INTERVAL_MS)),
+        loop_count=_toml_int(
+            data,
+            "loop_count",
+            "retry_count",
+            default=DEFAULT_STEP_LOOP_COUNT,
+        ),
+        interval_ms=_toml_int(
+            data,
+            "interval_ms",
+            "retry_interval_ms",
+            default=DEFAULT_STEP_INTERVAL_MS,
+        ),
         min_scale=float(data.get("min_scale", DEFAULT_STEP_MIN_SCALE)),
         max_scale=float(data.get("max_scale", DEFAULT_STEP_MAX_SCALE)),
         scale_step=float(data.get("scale_step", DEFAULT_STEP_SCALE_STEP)),
@@ -189,6 +199,14 @@ def image_find_step_to_toml(config: ImageFindStepConfig) -> str:
     if not _float_equal(config.scale_step, DEFAULT_STEP_SCALE_STEP):
         lines.append(f"scale_step = {_format_float(config.scale_step)}")
     return "\n".join(lines) + "\n"
+
+
+def _toml_int(data: dict, key: str, alias: str, *, default: int) -> int:
+    if key in data:
+        return int(data[key])
+    if alias in data:
+        return int(data[alias])
+    return default
 
 
 def list_windows() -> list[WindowTarget]:
@@ -233,6 +251,23 @@ def activate_window(hwnd: int) -> bool:
     return bool(user32.SetForegroundWindow(hwnd))
 
 
+def resolve_interaction_window(hwnd: int) -> WindowTarget | None:
+    """Return the visible same-process window that should receive screenshot/input work."""
+    base = window_from_handle(hwnd)
+    if base is None or sys.platform != "win32":
+        return base
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    for candidate_hwnd in (
+        int(user32.GetForegroundWindow()),
+        int(user32.GetLastActivePopup(hwnd)),
+    ):
+        candidate = _same_process_usable_window(candidate_hwnd, base)
+        if candidate is not None:
+            return candidate
+    return base
+
+
 def window_at_point(
     point: tuple[int, int],
     *,
@@ -267,6 +302,21 @@ def window_at_point(
 
     user32.EnumWindows(enum_windows_proc(callback), 0)
     return window_from_handle(found_hwnd) if found_hwnd is not None else None
+
+
+def _same_process_usable_window(hwnd: int, base: WindowTarget) -> WindowTarget | None:
+    if hwnd <= 0 or hwnd == base.hwnd:
+        return None
+    candidate = window_from_handle(hwnd)
+    if candidate is None:
+        return None
+    if candidate.process_name.lower() != base.process_name.lower():
+        return None
+    if not candidate.visible or candidate.minimized:
+        return None
+    if candidate.client_size[0] <= 0 or candidate.client_size[1] <= 0:
+        return None
+    return candidate
 
 
 def window_from_handle(hwnd: int) -> WindowTarget | None:

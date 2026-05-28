@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -8,24 +9,40 @@ from war3_tool.automation import (
     AutomationStep,
     FindOptions,
     ImageAutomation,
+    LocatedImage,
     SearchRegion,
     SourceFrame,
     StepRunner,
     TemplateTarget,
     template_target_from_step,
 )
-from war3_tool.tools.image_finder.service import ImageFindStepConfig
+from war3_tool.automation.vision import _windows_virtual_key
+from war3_tool.tools.image_finder.service import ImageFindStepConfig, ImageMatch
 
 
 class _FakeInputController:
     def __init__(self) -> None:
         self.events: list[str] = []
+        self.position = (200, 200)
 
     def click(self, point: tuple[int, int], button: str = "left") -> None:
         self.events.append(f"{button}@{point}")
 
     def move_to(self, point: tuple[int, int]) -> None:
+        self.position = point
         self.events.append(f"move@{point}")
+
+    def current_position(self) -> tuple[int, int]:
+        return self.position
+
+    def type_text(self, text: str) -> None:
+        self.events.append(f"text:{text}")
+
+    def press_key(self, key: str) -> None:
+        self.events.append(f"key:{key}")
+
+    def press_combo(self, keys: list[str]) -> None:
+        self.events.append(f"combo:{'+'.join(keys)}")
 
 
 def _write_template(path: Path) -> object:
@@ -90,6 +107,16 @@ def test_image_automation_clicks_screen_center(tmp_path: Path) -> None:
     assert controller.events == ["left@(62, 49)"]
 
 
+def test_image_automation_can_displace_mouse() -> None:
+    controller = _FakeInputController()
+    client = ImageAutomation(input_controller=controller, sleep=lambda _seconds: None)
+
+    assert client.displace_mouse(100, -100)
+
+    assert controller.events == ["move@(300, 100)"]
+    assert controller.position == (300, 100)
+
+
 def test_image_automation_does_not_activate_window_each_step(monkeypatch, tmp_path: Path) -> None:
     np = pytest.importorskip("numpy")
     template_path = tmp_path / "target.png"
@@ -122,6 +149,37 @@ def test_image_automation_does_not_activate_window_each_step(monkeypatch, tmp_pa
     assert controller.events == ["left@(62, 49)"]
 
 
+def test_image_automation_uses_resolved_interaction_window(monkeypatch, tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    template_path = tmp_path / "target.png"
+    template = _write_template(template_path)
+    image = np.zeros((80, 100, 3), dtype=np.uint8)
+    image[20:38, 40:64] = template
+    captured_hwnds: list[int] = []
+
+    def resolve(_hwnd: int):
+        return SimpleNamespace(hwnd=456)
+
+    def capture(hwnd: int):
+        captured_hwnds.append(hwnd)
+        return [("test", image, (10, 20, 100, 80))]
+
+    monkeypatch.setattr("war3_tool.automation.vision.resolve_interaction_window", resolve)
+    monkeypatch.setattr("war3_tool.automation.vision.capture_window_client_candidates", capture)
+    target = TemplateTarget(
+        name="target",
+        image_path=template_path,
+        options=FindOptions(threshold=0.95, timeout_s=0),
+    )
+    client = ImageAutomation(hwnd=123, use_interaction_window=True)
+
+    result = client.find(target)
+
+    assert result.found
+    assert result.screen_center == (62, 49)
+    assert captured_hwnds == [456]
+
+
 def test_image_automation_can_activate_once_on_start(monkeypatch) -> None:
     calls: list[int] = []
 
@@ -134,6 +192,26 @@ def test_image_automation_can_activate_once_on_start(monkeypatch) -> None:
     ImageAutomation(hwnd=123, activate_on_start=True, sleep=lambda _seconds: None)
 
     assert calls == [123]
+
+
+def test_image_automation_supports_keyboard_actions() -> None:
+    controller = _FakeInputController()
+    client = ImageAutomation(input_controller=controller)
+
+    client.type_text("abc")
+    client.press_key("enter")
+    client.press_combo(["ctrl", "a"])
+
+    assert controller.events == ["text:abc", "key:enter", "combo:ctrl+a"]
+
+
+def test_windows_virtual_key_supports_function_and_numpad_keys() -> None:
+    assert _windows_virtual_key("7") == 0x37
+    assert _windows_virtual_key("num7") == 0x67
+    assert _windows_virtual_key("numpad7") == 0x67
+    assert _windows_virtual_key("F1") == 0x70
+    assert _windows_virtual_key("f12") == 0x7B
+    assert _windows_virtual_key("f13") is None
 
 
 def test_template_target_from_step_uses_template_dir_and_percent_region(tmp_path: Path) -> None:
@@ -194,6 +272,53 @@ def test_step_runner_runs_only_requested_step(tmp_path: Path) -> None:
     assert result.ok
     assert result.preview_path == tmp_path / "debug" / "find_target.png"
     assert controller.events == []
+
+
+def test_step_runner_displaces_mouse_and_retries_once(tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    target = TemplateTarget(
+        name="target",
+        image_path=tmp_path / "target.png",
+        options=FindOptions(threshold=0.95, timeout_s=0),
+    )
+    located = LocatedImage(
+        target=target,
+        source=SourceFrame(image=np.zeros((20, 20, 3), dtype=np.uint8), origin=(10, 20)),
+        match=ImageMatch(found=True, confidence=0.99, bbox=(1, 2, 3, 4), center=(5, 6), scale=1.0),
+        search_rect=(0, 0, 20, 20),
+    )
+
+    class _RetryAutomation:
+        def __init__(self) -> None:
+            self.events: list[str] = []
+            self.calls = 0
+
+        def click(self, _target: TemplateTarget, button: str = "left") -> LocatedImage:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("mouse blocked target")
+            self.events.append(f"{button}@{located.screen_center}")
+            return located
+
+        def displace_mouse(self, dx: int = 100, dy: int = -100) -> bool:
+            self.events.append(f"displace@({dx}, {dy})")
+            return True
+
+        def save_preview(self, _located: LocatedImage, path: Path) -> Path:
+            return path
+
+    client = _RetryAutomation()
+    runner = StepRunner(
+        client,
+        [AutomationStep(id="click_target", target=target, action=STEP_CLICK)],
+        debug_dir=tmp_path / "debug",
+        on_log=lambda _message: None,
+    )
+
+    result = runner.run_step("click_target", save_preview=False)
+
+    assert result.ok
+    assert client.events == ["displace@(100, -100)", "left@(15, 26)"]
 
 
 def test_step_runner_full_run_executes_later_click_step(tmp_path: Path) -> None:

@@ -63,8 +63,42 @@ class StepRunner:
         step = self.step(step_id)
         self.on_log(f"[step] start {step.id} ({step.action})")
         started_at = time.perf_counter()
-        located = self._execute_step(step)
         preview_path = None
+        try:
+            located = self._execute_step(step)
+        except Exception:
+            moved = self.automation.displace_mouse(100, -100)
+            if moved:
+                self.on_log(f"{step.id}: mouse displaced by (100, -100), retrying once.")
+            else:
+                self.on_log(f"{step.id}: retrying once after recognition failure.")
+            try:
+                located = self._execute_step(step)
+            except Exception as retry_exc:
+                return self._raise_step_failure(
+                    step,
+                    retry_exc,
+                    started_at,
+                    save_preview,
+                )
+            if save_preview:
+                preview_path = self.automation.save_preview(
+                    located,
+                    self.debug_dir / f"{step.id}.png",
+                )
+            elapsed_ms = (time.perf_counter() - started_at) * 1000
+            result = StepRunResult(
+                step=step,
+                located=located,
+                preview_path=preview_path,
+                elapsed_ms=elapsed_ms,
+            )
+            self.on_log(f"{step.id}: ok after mouse-displace retry")
+            self.on_log(result.summary)
+            self.on_log(_blue(f"{step.id}: elapsed={elapsed_ms:.1f} ms"))
+            if preview_path is not None:
+                self.on_log(f"{step.id}: preview={preview_path}")
+            return result
         if save_preview:
             preview_path = self.automation.save_preview(
                 located,
@@ -82,6 +116,25 @@ class StepRunner:
         if preview_path is not None:
             self.on_log(f"{step.id}: preview={preview_path}")
         return result
+
+    def _raise_step_failure(
+        self,
+        step: AutomationStep,
+        exc: Exception,
+        started_at: float,
+        save_preview: bool,
+    ) -> StepRunResult:
+        preview_path = None
+        located = self._try_locate_for_failure_preview(step)
+        elapsed_ms = (time.perf_counter() - started_at) * 1000
+        if save_preview and located is not None:
+            preview_path = self.automation.save_preview(
+                located,
+                self.debug_dir / f"{step.id}_failure.png",
+            )
+            self.on_log(f"{step.id}: failure_preview={preview_path}")
+        self.on_log(_blue(f"{step.id}: elapsed={elapsed_ms:.1f} ms"))
+        raise RuntimeError(f"{exc} Preview: {preview_path}") from exc
 
     def run_all(self, *, stop_on_failure: bool = True) -> list[StepRunResult]:
         results: list[StepRunResult] = []
@@ -110,6 +163,12 @@ class StepRunner:
         if action == STEP_MOVE:
             return self.automation.move_to(step.target)
         return self.automation.wait(step.target)
+
+    def _try_locate_for_failure_preview(self, step: AutomationStep) -> LocatedImage | None:
+        try:
+            return self.automation.find(step.target)
+        except Exception:
+            return None
 
 
 def step_from_toml(

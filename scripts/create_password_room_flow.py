@@ -5,19 +5,22 @@ import random
 import string
 import sys
 import time
+import tomllib
 from pathlib import Path
 
-from war3_tool.automation import ImageAutomation, step_from_toml
-from war3_tool.tools.image_finder.service import ensure_template_image_dir
+from war3_tool.automation import AutomationStep, ImageAutomation, template_target_from_step
+from war3_tool.tools.image_finder.service import ImageFindStepConfig, ensure_template_image_dir
 
 STEP_DIR = Path("asserts/image_steps")
-DEFAULT_STEPS = {
-    "open_create_room": STEP_DIR / "创建房间_详情_1.toml",
-    "direct_password_box": STEP_DIR / "输入房间密码_2a_1.toml",
-    "direct_confirm": STEP_DIR / "创建密码房间_2a.toml",
-    "already_in_room_confirm": STEP_DIR / "已有房间_确定_2b.toml",
-    "room_password_box": STEP_DIR / "房间内输入密码_2b_1.toml",
-}
+DEFAULT_FLOW = STEP_DIR / "kk_创建密码房间.toml"
+STEP_KEYS = (
+    "open_create_room",
+    "direct_password_box",
+    "direct_confirm",
+    "already_in_room_confirm",
+    "room_password_box",
+)
+DEFAULT_KEY_DELAY_MS = 50
 BLUE = "\033[94m"
 RESET = "\033[0m"
 
@@ -30,6 +33,11 @@ def main() -> None:
         "--template-dir",
         default=str(ensure_template_image_dir()),
         help="Directory containing template images referenced by step TOML files.",
+    )
+    parser.add_argument(
+        "--flow",
+        default=str(DEFAULT_FLOW),
+        help="Merged kk_ TOML file containing all image steps.",
     )
     parser.add_argument("--password", help="Password to type. Random by default.")
     parser.add_argument("--password-length", type=int, default=6)
@@ -66,22 +74,33 @@ def main() -> None:
     debug_dir = Path(args.debug_dir)
     template_dir = Path(args.template_dir)
 
-    steps = {
-        key: step_from_toml(path, template_dir=template_dir, action="click", step_id=key)
-        for key, path in DEFAULT_STEPS.items()
-    }
-    direct_probe = step_from_toml(
-        DEFAULT_STEPS["direct_password_box"],
+    run_create_password_room(
+        automation,
+        flow_path=args.flow,
         template_dir=template_dir,
-        action="find",
-        step_id="direct_password_box",
+        debug_dir=debug_dir,
+        password=password,
+        branch_timeout=args.branch_timeout,
+        dry_branch=args.dry_branch,
     )
-    existing_probe = step_from_toml(
-        DEFAULT_STEPS["already_in_room_confirm"],
-        template_dir=template_dir,
-        action="find",
-        step_id="already_in_room_confirm",
-    )
+
+
+def run_create_password_room(
+    automation: ImageAutomation,
+    *,
+    flow_path: str | Path = DEFAULT_FLOW,
+    template_dir: str | Path | None = None,
+    debug_dir: str | Path = "asserts/debug_previews/create_password_room",
+    password: str,
+    branch_timeout: float = 1.2,
+    dry_branch: bool = False,
+) -> str:
+    template_dir = Path(template_dir) if template_dir is not None else ensure_template_image_dir()
+    debug_dir = Path(debug_dir)
+
+    steps, key_sequences = _load_flow(flow_path, template_dir)
+    direct_probe = steps["direct_password_box"]
+    existing_probe = steps["already_in_room_confirm"]
 
     print(f"password={password}")
     _click_step(automation, steps["open_create_room"], debug_dir)
@@ -91,33 +110,47 @@ def main() -> None:
         direct_probe,
         existing_probe,
         debug_dir,
-        timeout=args.branch_timeout,
+        timeout=branch_timeout,
     )
 
     if branch == "2a":
         print("branch=2a direct password dialog")
-        if args.dry_branch:
-            return
+        if dry_branch:
+            return "2a"
         _click_step(automation, steps["direct_password_box"], debug_dir)
-        _type_password(automation, password, "direct_password_input")
+        _run_key_sequence(
+            automation,
+            "direct_password_input",
+            key_sequences.get("direct_password_input", []),
+            password=password,
+            steps=steps,
+            debug_dir=debug_dir,
+        )
         _click_step(automation, steps["direct_confirm"], debug_dir)
         print("done=2a")
-        return
+        return "2a"
 
     if branch == "2b":
         print("branch=2b already in room")
-        if args.dry_branch:
-            return
+        if dry_branch:
+            return "2b"
         _click_until_gone(
             automation,
             steps["already_in_room_confirm"],
             debug_dir,
-            timeout=args.branch_timeout,
+            timeout=branch_timeout,
         )
         _click_step(automation, steps["room_password_box"], debug_dir)
-        _type_password(automation, password, "room_password_input")
+        _run_key_sequence(
+            automation,
+            "room_password_input",
+            key_sequences.get("room_password_input", []),
+            password=password,
+            steps=steps,
+            debug_dir=debug_dir,
+        )
         print("done=2b")
-        return
+        return "2b"
 
     raise RuntimeError("Neither 2a password dialog nor 2b existing-room prompt was found.")
 
@@ -132,6 +165,87 @@ def _click_step(automation: ImageAutomation, step, debug_dir: Path) -> None:
         f"center={result.screen_center}, preview={preview_path}"
     )
     _print_elapsed(step.id, started_at)
+
+
+def _load_flow(
+    path: str | Path,
+    template_dir: Path,
+) -> tuple[dict[str, AutomationStep], dict[str, list[dict]]]:
+    flow_path = Path(path)
+    data = tomllib.loads(flow_path.read_text(encoding="utf-8"))
+    raw_steps = data.get("steps")
+    if not isinstance(raw_steps, dict):
+        raise ValueError(f"Flow TOML is missing [steps]: {flow_path}")
+
+    steps: dict[str, AutomationStep] = {}
+    for key in STEP_KEYS:
+        raw_config = raw_steps.get(key)
+        if not isinstance(raw_config, dict):
+            raise ValueError(f"Flow TOML is missing [steps.{key}]: {flow_path}")
+        config = _step_config_from_mapping(raw_config, flow_path, key)
+        steps[key] = AutomationStep(
+            id=key,
+            target=template_target_from_step(config, template_dir=template_dir, name=key),
+            action="click",
+        )
+    return steps, _load_key_sequences(data)
+
+
+def _step_config_from_mapping(
+    data: dict,
+    flow_path: Path,
+    key: str,
+) -> ImageFindStepConfig:
+    template = str(data.get("template") or "").strip()
+    if not template:
+        raise ValueError(f"Flow TOML is missing template for [steps.{key}]: {flow_path}")
+
+    kwargs = {
+        "template": Path(template).name,
+        "region": str(data.get("region") or ""),
+    }
+    aliases = {
+        "loop_count": "retry_count",
+        "interval_ms": "retry_interval_ms",
+    }
+    for field, caster in (
+        ("threshold", float),
+        ("loop_count", int),
+        ("interval_ms", int),
+        ("min_scale", float),
+        ("max_scale", float),
+        ("scale_step", float),
+    ):
+        value = data.get(field)
+        if value is None and field in aliases:
+            value = data.get(aliases[field])
+        if value is not None:
+            kwargs[field] = caster(value)
+    return ImageFindStepConfig(**kwargs)
+
+
+def _load_key_sequences(data: dict) -> dict[str, list[dict]]:
+    raw_sequences = data.get("key_sequences", {})
+    if not isinstance(raw_sequences, dict):
+        return {}
+
+    sequences: dict[str, list[dict]] = {}
+    for name, sequence in raw_sequences.items():
+        if not isinstance(sequence, dict):
+            continue
+        delay_ms = int(sequence.get("delay_ms", DEFAULT_KEY_DELAY_MS))
+        actions = sequence.get("actions", [])
+        if not isinstance(actions, list):
+            continue
+        normalized_actions: list[dict] = []
+        for action in actions:
+            if not isinstance(action, dict):
+                continue
+            normalized = dict(action)
+            normalized.setdefault("delay_ms", delay_ms)
+            normalized_actions.append(normalized)
+        sequences[str(name)] = normalized_actions
+    return sequences
 
 
 def _click_until_gone(
@@ -242,12 +356,76 @@ def _target_with_timeout(target, timeout: float):
     )
 
 
-def _type_password(automation: ImageAutomation, password: str, step_id: str) -> None:
-    print(f"[step] type {step_id}")
+def _run_key_sequence(
+    automation: ImageAutomation,
+    sequence_name: str,
+    actions: list[dict],
+    *,
+    password: str,
+    steps: dict[str, AutomationStep],
+    debug_dir: Path,
+) -> None:
+    if not actions:
+        actions = [
+            {"type": "text", "value": "{password}", "delay_ms": DEFAULT_KEY_DELAY_MS},
+            {"type": "key", "key": "enter", "delay_ms": DEFAULT_KEY_DELAY_MS},
+        ]
+    print(f"[keys] start {sequence_name}")
     started_at = time.perf_counter()
-    automation.type_text(password)
-    automation.press_key("enter")
-    _print_elapsed(step_id, started_at)
+    for index, action in enumerate(actions, start=1):
+        _run_key_action(
+            automation,
+            sequence_name,
+            index,
+            action,
+            password=password,
+            steps=steps,
+            debug_dir=debug_dir,
+        )
+    _print_elapsed(sequence_name, started_at)
+
+
+def _run_key_action(
+    automation: ImageAutomation,
+    sequence_name: str,
+    index: int,
+    action: dict,
+    *,
+    password: str,
+    steps: dict[str, AutomationStep],
+    debug_dir: Path,
+) -> None:
+    action_type = str(action.get("type") or action.get("action") or "key").strip().lower()
+    delay_ms = int(action.get("delay_ms", DEFAULT_KEY_DELAY_MS))
+    label = f"{sequence_name}.{index}"
+    if action_type == "text":
+        value = _render_action_value(str(action.get("value") or ""), password=password)
+        print(f"[keys] {label}: text len={len(value)}")
+        automation.type_text(value)
+    elif action_type == "combo":
+        keys = action.get("keys") or action.get("key") or []
+        if isinstance(keys, str):
+            keys = [part.strip() for part in keys.split("+") if part.strip()]
+        print(f"[keys] {label}: combo {'+'.join(keys)}")
+        automation.press_combo(keys)
+    elif action_type in {"click_step", "click_image", "image"}:
+        step_name = str(action.get("step") or "").strip()
+        if step_name not in steps:
+            raise KeyError(f"Unknown click_step in {sequence_name}: {step_name}")
+        print(f"[keys] {label}: click_step {step_name}")
+        _click_step(automation, steps[step_name], debug_dir)
+    else:
+        key = str(action.get("key") or action.get("value") or "").strip()
+        if not key:
+            raise ValueError(f"Missing key for {sequence_name}.{index}")
+        print(f"[keys] {label}: key {key}")
+        automation.press_key(key)
+    if delay_ms > 0:
+        time.sleep(delay_ms / 1000)
+
+
+def _render_action_value(value: str, *, password: str) -> str:
+    return value.replace("{password}", password)
 
 
 def _random_password(length: int) -> str:

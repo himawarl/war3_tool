@@ -153,3 +153,22 @@ def test_image_find_step_toml_writes_non_default_options(tmp_path) -> None:
     assert loaded.threshold == 0.92
     assert loaded.loop_count == 3
     assert loaded.interval_ms == 250
+
+
+def test_image_find_step_toml_accepts_retry_aliases(tmp_path) -> None:
+    path = tmp_path / "step.toml"
+    path.write_text(
+        "\n".join(
+            [
+                'template = "target.png"',
+                "retry_count = 12",
+                "retry_interval_ms = 300",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = load_image_find_step(path)
+
+    assert loaded.loop_count == 12
+    assert loaded.interval_ms == 300

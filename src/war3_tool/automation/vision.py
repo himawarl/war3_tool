@@ -19,6 +19,7 @@ from war3_tool.tools.image_finder.service import (
     find_template,
     offset_match,
     read_image,
+    resolve_interaction_window,
     write_image,
 )
 
@@ -160,12 +161,14 @@ class ImageAutomation:
         hwnd: int | None = None,
         background_click: bool = False,
         activate_on_start: bool = False,
+        use_interaction_window: bool = False,
         input_controller: Any | None = None,
         source_provider: Callable[[], Iterable[SourceFrame]] | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.hwnd = hwnd
         self.background_click = background_click
+        self.use_interaction_window = use_interaction_window
         self.input_controller = input_controller or _LocalInputController()
         self._source_provider = source_provider
         self._sleep = sleep
@@ -184,11 +187,27 @@ class ImageAutomation:
         if self._source_provider is not None:
             return list(self._source_provider())
         if self.hwnd is not None:
+            hwnd = self._target_hwnd()
             return [
                 SourceFrame(image=image, origin=(region[0], region[1]), method=method)
-                for method, image, region in capture_window_client_candidates(self.hwnd)
+                for method, image, region in capture_window_client_candidates(hwnd)
             ]
         return [SourceFrame(capture_screen(), (0, 0), "screen")]
+
+    def _target_hwnd(self) -> int:
+        if self.hwnd is None:
+            raise RuntimeError("No hwnd is configured.")
+        if not self.use_interaction_window:
+            return self.hwnd
+        return self._interaction_hwnd()
+
+    def _interaction_hwnd(self) -> int:
+        if self.hwnd is None:
+            raise RuntimeError("No hwnd is configured.")
+        target = resolve_interaction_window(self.hwnd)
+        if target is not None and target.hwnd != self.hwnd:
+            return target.hwnd
+        return self.hwnd
 
     def find(self, target: TemplateTarget) -> LocatedImage:
         template = read_image(target.image_path)
@@ -232,8 +251,9 @@ class ImageAutomation:
                 f"Template not found: {target.name}, confidence={result.match.confidence:.3f}"
             )
         if self.hwnd is not None and self.background_click:
-            if not _windows_post_click(self.hwnd, result.screen_center, button):
-                raise RuntimeError(f"Background click failed for hwnd 0x{self.hwnd:X}")
+            hwnd = self._target_hwnd()
+            if not _windows_post_click(hwnd, result.screen_center, button):
+                raise RuntimeError(f"Background click failed for hwnd 0x{hwnd:X}")
             return result
         self.input_controller.click(result.screen_center, button)
         return result
@@ -249,7 +269,7 @@ class ImageAutomation:
 
     def type_text(self, text: str) -> None:
         if self.hwnd is not None and self.background_click:
-            if _windows_post_text(self.hwnd, text):
+            if _windows_post_text(self._target_hwnd(), text):
                 return
         type_text = getattr(self.input_controller, "type_text", None)
         if callable(type_text):
@@ -259,11 +279,41 @@ class ImageAutomation:
             self.input_controller.press_key(char)
 
     def press_key(self, key: str) -> None:
+        if self.hwnd is not None and self.background_click:
+            if _windows_post_key(self._target_hwnd(), key):
+                return
         press_key = getattr(self.input_controller, "press_key", None)
         if callable(press_key):
             press_key(key)
             return
         raise RuntimeError("Input controller does not support keyboard input.")
+
+    def press_combo(self, keys: Iterable[str]) -> None:
+        key_list = [str(key).strip() for key in keys if str(key).strip()]
+        if not key_list:
+            return
+        if self.hwnd is not None and self.background_click:
+            if _windows_post_combo(self._target_hwnd(), key_list):
+                return
+        press_combo = getattr(self.input_controller, "press_combo", None)
+        if callable(press_combo):
+            press_combo(key_list)
+            return
+        for key in key_list:
+            self.press_key(key)
+
+    def displace_mouse(self, dx: int = 100, dy: int = -100) -> bool:
+        current_position = getattr(self.input_controller, "current_position", None)
+        move_to = getattr(self.input_controller, "move_to", None)
+        if not callable(current_position) or not callable(move_to):
+            return False
+        point = current_position()
+        if point is None:
+            return False
+        target = (max(0, int(point[0]) + int(dx)), max(0, int(point[1]) + int(dy)))
+        move_to(target)
+        self._sleep(0.08)
+        return True
 
     def save_preview(self, result: LocatedImage, path: str | Path) -> Path:
         return write_image(path, result.preview())
@@ -280,6 +330,7 @@ class _LocalInputController:
 
     def click(self, point: Point, button: str = "left") -> None:
         self.move_to(point)
+        time.sleep(0.12)
         if sys.platform == "win32" and _windows_mouse_click(button):
             return
         resolved = getattr(
@@ -294,6 +345,14 @@ class _LocalInputController:
             return
         self._mouse.position = point
 
+    def current_position(self) -> Point | None:
+        if sys.platform == "win32":
+            point = _windows_get_cursor_pos()
+            if point is not None:
+                return point
+        position = self._mouse.position
+        return (int(position[0]), int(position[1]))
+
     def type_text(self, text: str) -> None:
         try:
             from pynput import keyboard
@@ -303,14 +362,52 @@ class _LocalInputController:
         controller.type(text)
 
     def press_key(self, key: str) -> None:
+        if sys.platform == "win32" and _windows_send_key(key):
+            return
         try:
             from pynput import keyboard
         except ImportError as exc:
             raise RuntimeError("pynput is required for keyboard input.") from exc
         controller = keyboard.Controller()
-        resolved = getattr(keyboard.Key, key.lower(), key)
+        resolved = _pynput_key(keyboard, key)
         controller.press(resolved)
+        time.sleep(0.02)
         controller.release(resolved)
+
+    def press_combo(self, keys: Iterable[str]) -> None:
+        key_list = [str(key).strip() for key in keys if str(key).strip()]
+        if sys.platform == "win32" and _windows_send_combo(key_list):
+            return
+        try:
+            from pynput import keyboard
+        except ImportError as exc:
+            raise RuntimeError("pynput is required for keyboard input.") from exc
+        controller = keyboard.Controller()
+        resolved_keys = [_pynput_key(keyboard, key) for key in key_list]
+        for key in resolved_keys:
+            controller.press(key)
+            time.sleep(0.01)
+        for key in reversed(resolved_keys):
+            controller.release(key)
+            time.sleep(0.01)
+
+
+def _pynput_key(keyboard: Any, key: str) -> Any:
+    normalized = str(key).strip().lower().replace("control", "ctrl")
+    aliases = {
+        "esc": "esc",
+        "escape": "esc",
+        "return": "enter",
+        "del": "delete",
+        "pgup": "page_up",
+        "pgdn": "page_down",
+        "win": "cmd",
+        "windows": "cmd",
+    }
+    normalized = aliases.get(normalized, normalized)
+    if len(normalized) == 1:
+        return normalized
+    return getattr(keyboard.Key, normalized, key)
 
 
 def _windows_set_cursor_pos(point: Point) -> bool:
@@ -320,6 +417,19 @@ def _windows_set_cursor_pos(point: Point) -> bool:
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     return bool(user32.SetCursorPos(int(point[0]), int(point[1])))
+
+
+def _windows_get_cursor_pos() -> Point | None:
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    point = wintypes.POINT()
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    if not user32.GetCursorPos(ctypes.byref(point)):
+        return None
+    return (int(point.x), int(point.y))
 
 
 def _windows_mouse_click(button: str) -> bool:
@@ -408,6 +518,141 @@ def _windows_post_text(hwnd: int, text: str) -> bool:
         ok = bool(user32.PostMessageW(wintypes.HWND(hwnd), wm_char, ord(char), 0)) and ok
         time.sleep(0.01)
     return ok
+
+
+def _windows_post_combo(hwnd: int, keys: Iterable[str]) -> bool:
+    key_list = [key for key in keys if str(key).strip()]
+    if not key_list:
+        return True
+    ok = True
+    for key in key_list:
+        ok = _windows_post_key_event(hwnd, key, down=True) and ok
+        time.sleep(0.01)
+    for key in reversed(key_list):
+        ok = _windows_post_key_event(hwnd, key, down=False) and ok
+        time.sleep(0.01)
+    return ok
+
+
+def _windows_post_key(hwnd: int, key: str) -> bool:
+    ok = _windows_post_key_event(hwnd, key, down=True)
+    time.sleep(0.02)
+    return _windows_post_key_event(hwnd, key, down=False) and ok
+
+
+def _windows_send_combo(keys: Iterable[str]) -> bool:
+    key_list = [key for key in keys if str(key).strip()]
+    if not key_list:
+        return True
+    ok = True
+    for key in key_list:
+        ok = _windows_send_key_event(key, down=True) and ok
+        time.sleep(0.01)
+    for key in reversed(key_list):
+        ok = _windows_send_key_event(key, down=False) and ok
+        time.sleep(0.01)
+    return ok
+
+
+def _windows_send_key(key: str) -> bool:
+    ok = _windows_send_key_event(key, down=True)
+    time.sleep(0.02)
+    return _windows_send_key_event(key, down=False) and ok
+
+
+def _windows_send_key_event(key: str, *, down: bool) -> bool:
+    if sys.platform != "win32":
+        return False
+    virtual_key = _windows_virtual_key(key)
+    if virtual_key is None:
+        return False
+    import ctypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.keybd_event.argtypes = [
+        ctypes.c_ubyte,
+        ctypes.c_ubyte,
+        ctypes.c_uint,
+        ctypes.c_ulong,
+    ]
+    flags = 0 if down else 0x0002
+    user32.keybd_event(virtual_key, 0, flags, 0)
+    return True
+
+
+def _windows_post_key_event(hwnd: int, key: str, *, down: bool) -> bool:
+    if sys.platform != "win32" or hwnd <= 0:
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    virtual_key = _windows_virtual_key(key)
+    if virtual_key is None:
+        return False
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    if not user32.IsWindow(wintypes.HWND(hwnd)):
+        return False
+    user32.PostMessageW.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    ]
+    user32.PostMessageW.restype = wintypes.BOOL
+    message = 0x0100 if down else 0x0101
+    lparam = 1 if down else 0xC0000001
+    return bool(user32.PostMessageW(wintypes.HWND(hwnd), message, virtual_key, lparam))
+
+
+def _windows_virtual_key(key: str) -> int | None:
+    normalized = str(key).strip().lower().replace("control", "ctrl")
+    aliases = {
+        "backspace": 0x08,
+        "tab": 0x09,
+        "enter": 0x0D,
+        "return": 0x0D,
+        "shift": 0x10,
+        "ctrl": 0x11,
+        "alt": 0x12,
+        "pause": 0x13,
+        "capslock": 0x14,
+        "esc": 0x1B,
+        "escape": 0x1B,
+        "space": 0x20,
+        "page_up": 0x21,
+        "pgup": 0x21,
+        "page_down": 0x22,
+        "pgdn": 0x22,
+        "end": 0x23,
+        "home": 0x24,
+        "left": 0x25,
+        "up": 0x26,
+        "right": 0x27,
+        "down": 0x28,
+        "insert": 0x2D,
+        "delete": 0x2E,
+        "del": 0x2E,
+        "win": 0x5B,
+        "windows": 0x5B,
+    }
+    for number in range(10):
+        aliases[f"num{number}"] = 0x60 + number
+        aliases[f"numpad{number}"] = 0x60 + number
+        aliases[f"num_{number}"] = 0x60 + number
+        aliases[f"numpad_{number}"] = 0x60 + number
+    if normalized in aliases:
+        return aliases[normalized]
+    if normalized.startswith("f") and normalized[1:].isdigit():
+        number = int(normalized[1:])
+        if 1 <= number <= 12:
+            return 0x70 + number - 1
+    if len(normalized) == 1:
+        char = normalized.upper()
+        if "A" <= char <= "Z" or "0" <= char <= "9":
+            return ord(char)
+    return None
 
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:

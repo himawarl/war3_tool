@@ -35,6 +35,7 @@ from PySide6.QtGui import (
     QKeySequence,
     QPainter,
     QPainterPath,
+    QPainterPathStroker,
     QPen,
     QPixmap,
     QShortcut,
@@ -286,6 +287,17 @@ def _paint_workflow_pipe(self, painter, option, widget) -> None:
     painter.restore()
 
 
+def _shape_workflow_pipe(self):
+    path = self.path()
+    if path.isEmpty():
+        return PipeItem._war3_original_shape(self)
+    stroker = QPainterPathStroker()
+    stroker.setWidth(18.0)
+    stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+    stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    return stroker.createStroke(path)
+
+
 def _paint_workflow_port(self, painter, option, widget) -> None:
     if not self.connected_pipes or self.hovered:
         PortItem._war3_original_paint(self, painter, option, widget)
@@ -303,10 +315,13 @@ def _paint_workflow_port(self, painter, option, widget) -> None:
 def _install_workflow_pipe_router() -> None:
     if not hasattr(PipeItem, "_war3_original_paint"):
         PipeItem._war3_original_paint = PipeItem.paint
+    if not hasattr(PipeItem, "_war3_original_shape"):
+        PipeItem._war3_original_shape = PipeItem.shape
     if not hasattr(PortItem, "_war3_original_paint"):
         PortItem._war3_original_paint = PortItem.paint
     PipeItem.draw_path = _draw_workflow_pipe_path
     PipeItem.paint = _paint_workflow_pipe
+    PipeItem.shape = _shape_workflow_pipe
     PortItem.paint = _paint_workflow_port
     PipeItem._war3_dynamic_router = True
 
