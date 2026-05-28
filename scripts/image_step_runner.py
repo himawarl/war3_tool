@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import threading
 import time
 import tomllib
 from pathlib import Path
@@ -33,6 +34,10 @@ WINDOW_SIZE_FILTER_KEYS = (
     "window_max_width",
     "window_max_height",
 )
+SCHEDULE_ACTION_TYPES = {"schedule", "scheduled", "schedule_step", "scheduled_step", "timer_step"}
+TIME_ANCHOR_SET_ACTION_TYPES = {"set_time_anchor", "time_anchor", "mark_time_anchor"}
+TIME_ANCHOR_WAIT_ACTION_TYPES = {"wait_time_anchor", "wait_anchor", "await_time_anchor"}
+NO_POST_DELAY_ACTION_TYPES = SCHEDULE_ACTION_TYPES | TIME_ANCHOR_SET_ACTION_TYPES
 
 
 def main() -> None:
@@ -151,6 +156,9 @@ def main() -> None:
             flow_groups,
             params,
             default_delay_ms=default_delay_ms,
+            template_dir=Path(args.template_dir),
+            flow_dir=Path(args.flow).parent,
+            rules=_flow_rules(flow_config),
             window_context={
                 "pname": args.pname or flow_config.get("pname", ""),
                 "window_role": window_role or "",
@@ -483,6 +491,96 @@ def _int_or_default(*values, default: int = 0) -> int:
     return fallback
 
 
+def _optional_int(value) -> int | None:
+    if value in (None, ""):
+        return None
+    return int(value)
+
+
+def _action_delay_ms(action: dict, default_delay_ms: int) -> int:
+    for key in ("delay_min", "delay_minutes"):
+        value = action.get(key)
+        if value not in (None, ""):
+            return max(0, round(float(value) * 60_000))
+    for key in ("delay_s", "delay_sec", "delay_seconds"):
+        value = action.get(key)
+        if value not in (None, ""):
+            return max(0, round(float(value) * 1000))
+    return int(action.get("delay_ms", default_delay_ms))
+
+
+def _scheduled_delay_ms(action: dict, default_delay_ms: int) -> int:
+    for key in ("after_min", "after_minutes", "schedule_min", "schedule_minutes"):
+        value = action.get(key)
+        if value not in (None, ""):
+            return max(0, round(float(value) * 60_000))
+    for key in ("after_s", "after_sec", "after_seconds", "schedule_s", "schedule_seconds"):
+        value = action.get(key)
+        if value not in (None, ""):
+            return max(0, round(float(value) * 1000))
+    for key in ("after_ms", "schedule_ms"):
+        value = action.get(key)
+        if value not in (None, ""):
+            return max(0, int(value))
+    return _action_delay_ms(action, default_delay_ms)
+
+
+def _scheduled_payload(action: dict) -> dict:
+    payload = dict(action)
+    action_type = str(
+        payload.get("run_type")
+        or payload.get("run_action")
+        or payload.get("execute")
+        or "click_step"
+    ).strip()
+    payload["type"] = action_type
+    for key in (
+        "run_type",
+        "run_action",
+        "execute",
+        "after_ms",
+        "after_s",
+        "after_sec",
+        "after_seconds",
+        "after_min",
+        "after_minutes",
+        "schedule_ms",
+        "schedule_s",
+        "schedule_seconds",
+        "schedule_min",
+        "schedule_minutes",
+        "delay_ms",
+        "delay_s",
+        "delay_sec",
+        "delay_seconds",
+        "delay_min",
+        "delay_minutes",
+    ):
+        payload.pop(key, None)
+    return payload
+
+
+def _action_keys(action: dict) -> list[str]:
+    keys = action.get("keys") or action.get("key") or []
+    if isinstance(keys, str):
+        if "," in keys:
+            return [part.strip() for part in keys.split(",") if part.strip()]
+        return [part.strip() for part in keys.split() if part.strip()]
+    if isinstance(keys, list):
+        return [str(part).strip() for part in keys if str(part).strip()]
+    return []
+
+
+def _resolve_flow_path(flow: str, flow_dir: Path) -> Path:
+    path = Path(flow)
+    if path.is_absolute():
+        return path
+    candidate = flow_dir / path
+    if candidate.exists():
+        return candidate
+    return Path.cwd() / path
+
+
 def _window_size_filters(args, flow_config: dict[str, str]) -> dict[str, int]:
     filters: dict[str, int] = {}
     for key in WINDOW_SIZE_FILTER_KEYS:
@@ -528,7 +626,7 @@ def _load_flow(
     dict[str, list[dict]],
     int,
     dict[str, str],
-    dict[str, str],
+    dict,
 ]:
     flow_path = Path(path)
     data = tomllib.loads(flow_path.read_text(encoding="utf-8"))
@@ -548,14 +646,18 @@ def _load_flow(
             target=template_target_from_step(config, template_dir=template_dir, name=str(key)),
             action=str(raw_config.get("action") or "click"),
             button=str(raw_config.get("button") or "left"),
+            click_settle_ms=_optional_int(raw_config.get("click_settle_ms")),
         )
 
     flow = data.get("flow")
-    flow_config = {
+    flow_config: dict = {
         str(key): str(value)
         for key, value in flow.items()
         if isinstance(flow, dict) and value is not None
     }
+    raw_rules = data.get("rules", [])
+    if isinstance(raw_rules, list):
+        flow_config["_rules"] = [dict(rule) for rule in raw_rules if isinstance(rule, dict)]
     default_delay_ms = DEFAULT_KEY_DELAY_MS
     if isinstance(flow, dict) and "default_delay_ms" in flow:
         default_delay_ms = int(flow["default_delay_ms"])
@@ -565,6 +667,13 @@ def _load_flow(
     flow_actions = [dict(action) for action in raw_actions if isinstance(action, dict)]
     flow_groups = _load_flow_groups(data.get("groups", {}))
     return steps, flow_actions, flow_groups, default_delay_ms, params, flow_config
+
+
+def _flow_rules(flow_config: dict) -> list[dict]:
+    raw_rules = flow_config.get("_rules", [])
+    if not isinstance(raw_rules, list):
+        return []
+    return [dict(rule) for rule in raw_rules if isinstance(rule, dict)]
 
 
 def _load_flow_params(raw_params: object, overrides: dict[str, str]) -> dict[str, str]:
@@ -610,6 +719,44 @@ def _load_flow_groups(raw_groups: object) -> dict[str, list[dict]]:
     return groups
 
 
+class _FlowRuntime:
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.timers: list[threading.Timer] = []
+        self.time_anchors: dict[str, float] = {}
+
+    def schedule(self, delay_ms: int, label: str, callback) -> None:
+        due_at = time.strftime(
+            "%Y-%m-%d %H:%M:%S",
+            time.localtime(time.time() + delay_ms / 1000),
+        )
+        print(f"[flow] {label}: scheduled after {delay_ms} ms, due {due_at}")
+        timer = threading.Timer(delay_ms / 1000, callback)
+        timer.name = f"flow-timer-{label}"
+        timer.daemon = False
+        self.timers.append(timer)
+        timer.start()
+
+    def set_time_anchor(self, name: str, delay_ms: int, label: str) -> None:
+        due_at_monotonic = time.monotonic() + delay_ms / 1000
+        self.time_anchors[name] = due_at_monotonic
+        due_at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + delay_ms / 1000))
+        print(f"[flow] {label}: set time anchor {name} after {delay_ms} ms, due {due_at}")
+
+    def wait_time_anchor(self, name: str, label: str) -> bool:
+        due_at = self.time_anchors.get(name)
+        if due_at is None:
+            print(f"[flow] {label}: time anchor {name} is missing")
+            return False
+        remaining = due_at - time.monotonic()
+        if remaining > 0:
+            print(f"[flow] {label}: wait time anchor {name}, remaining {remaining:.1f} s")
+            time.sleep(remaining)
+        else:
+            print(f"[flow] {label}: time anchor {name} already reached")
+        return True
+
+
 def _step_config_from_mapping(
     data: dict,
     flow_path: Path,
@@ -640,6 +787,9 @@ def _step_config_from_mapping(
             value = data.get(aliases[field])
         if value is not None:
             kwargs[field] = caster(value)
+    match_mode = data.get("match_mode")
+    if match_mode is not None:
+        kwargs["match_mode"] = str(match_mode)
     return ImageFindStepConfig(**kwargs)
 
 
@@ -652,10 +802,16 @@ def _run_flow_actions(
     params: dict[str, str],
     *,
     default_delay_ms: int,
+    template_dir: Path,
+    flow_dir: Path,
+    rules: list[dict] | None = None,
     label_prefix: str = "action",
     window_context: dict[str, str] | None = None,
+    runtime: _FlowRuntime | None = None,
 ) -> None:
     window_context = window_context if window_context is not None else {}
+    runtime = runtime or _FlowRuntime()
+    rules = rules or []
     action_labels = _flow_action_labels(actions)
     index = 0
     while index < len(actions):
@@ -667,26 +823,35 @@ def _run_flow_actions(
             index += 1
             continue
         action_type = str(action.get("type") or action.get("action") or "key").strip().lower()
-        delay_ms = int(action.get("delay_ms", default_delay_ms))
+        delay_ms = (
+            0
+            if action_type in NO_POST_DELAY_ACTION_TYPES
+            else _action_delay_ms(action, default_delay_ms)
+        )
         repeat = max(1, int(action.get("repeat", action.get("times", 1))))
         if repeat > 1:
             print(f"[flow] {label}: repeat {repeat}")
         control = None
         for repeat_index in range(1, repeat + 1):
             repeated_label = label if repeat == 1 else f"{label}.{repeat_index}/{repeat}"
-            control = _run_flow_action_once(
-                automation,
-                runner,
-                steps,
-                groups,
-                action,
-                action_type,
-                repeated_label,
-                action_number,
-                params,
-                default_delay_ms,
-                window_context,
-            )
+            with runtime.lock:
+                control = _run_flow_action_once(
+                    automation,
+                    runner,
+                    steps,
+                    groups,
+                    action,
+                    action_type,
+                    repeated_label,
+                    action_number,
+                    params,
+                    default_delay_ms,
+                    template_dir,
+                    flow_dir,
+                    rules,
+                    window_context,
+                    runtime,
+                )
             if control is not None:
                 break
             if delay_ms > 0:
@@ -725,8 +890,67 @@ def _run_flow_action_once(
     action_index: int,
     params: dict[str, str],
     default_delay_ms: int,
+    template_dir: Path,
+    flow_dir: Path,
+    rules: list[dict],
     window_context: dict[str, str],
+    runtime: _FlowRuntime,
 ) -> dict[str, str] | None:
+    if action_type in SCHEDULE_ACTION_TYPES:
+        delay_ms = _scheduled_delay_ms(action, default_delay_ms)
+        scheduled_action = _scheduled_payload(action)
+        scheduled_type = str(scheduled_action.get("type") or "click_step").strip().lower()
+        scheduled_context = dict(window_context)
+        scheduled_label = f"{label}.scheduled"
+
+        def run_scheduled() -> None:
+            print(f"[flow] {scheduled_label}: due, running")
+            try:
+                with runtime.lock:
+                    _run_flow_action_once(
+                        automation,
+                        runner,
+                        steps,
+                        groups,
+                        scheduled_action,
+                        scheduled_type,
+                        scheduled_label,
+                        action_index,
+                        params,
+                        default_delay_ms,
+                        template_dir,
+                        flow_dir,
+                        rules,
+                        scheduled_context,
+                        runtime,
+                    )
+            except Exception as exc:  # noqa: BLE001 - scheduled tasks must report instead of disappearing.
+                runner.on_log(f"[flow] {scheduled_label}: scheduled action failed: {exc}")
+
+        runtime.schedule(delay_ms, label, run_scheduled)
+        return None
+
+    if action_type in TIME_ANCHOR_SET_ACTION_TYPES:
+        anchor_name = str(
+            action.get("name") or action.get("anchor") or action.get("id") or ""
+        ).strip()
+        if not anchor_name:
+            raise ValueError(f"Missing name for time anchor action {action_index}")
+        runtime.set_time_anchor(anchor_name, _scheduled_delay_ms(action, default_delay_ms), label)
+        return None
+
+    if action_type in TIME_ANCHOR_WAIT_ACTION_TYPES:
+        anchor_name = str(
+            action.get("name") or action.get("anchor") or action.get("id") or ""
+        ).strip()
+        if not anchor_name:
+            raise ValueError(f"Missing name for time anchor wait action {action_index}")
+        if not runtime.wait_time_anchor(anchor_name, label):
+            missing_policy = str(action.get("on_missing") or action.get("missing") or "continue")
+            if missing_policy.strip().lower() in {"stop", "error", "fail"}:
+                raise RuntimeError(f"Time anchor is missing: {anchor_name}")
+        return None
+
     explicit_pname = str(action.get("pname") or "").strip()
     context_pname = str(window_context.get("pname") or "").strip()
     inherit_window_context = not explicit_pname or _same_process_name(explicit_pname, context_pname)
@@ -773,6 +997,27 @@ def _run_flow_action_once(
             keys = [part.strip() for part in keys.split("+") if part.strip()]
         print(f"[flow] {label}: combo {'+'.join(keys)}")
         automation.press_combo(keys)
+    elif action_type in {"keys", "key_sequence", "sequence"}:
+        keys = _action_keys(action)
+        interval_ms = int(
+            action.get("interval_ms", action.get("key_interval_ms", default_delay_ms))
+        )
+        print(f"[flow] {label}: keys {' '.join(keys)}, interval={interval_ms} ms")
+        for key_index, key in enumerate(keys):
+            automation.press_key(key)
+            if key_index < len(keys) - 1 and interval_ms > 0:
+                time.sleep(interval_ms / 1000)
+    elif action_type in {"wanjie_equipment_select", "equipment_select"}:
+        _run_wanjie_equipment_select(
+            automation,
+            runner,
+            steps,
+            rules,
+            action,
+            label,
+            default_delay_ms,
+            template_dir,
+        )
     elif action_type in {"click_step", "find_step", "move_step", "step"}:
         step_name = str(action.get("step") or "").strip()
         if step_name not in steps:
@@ -783,16 +1028,28 @@ def _run_flow_action_once(
             step = _step_with_action(step, "find")
         elif action_type == "move_step":
             step = _step_with_action(step, "move")
+        if action.get("click_settle_ms") is not None:
+            step = _step_with_click_settle_ms(step, int(action["click_settle_ms"]))
         try:
             if step is steps[step_name]:
-                runner.run_step(step_name)
+                result = runner.run_step(step_name)
             else:
-                StepRunner(
+                result = StepRunner(
                     automation,
                     [step],
                     debug_dir=runner.debug_dir,
                     on_log=runner.on_log,
                 ).run_step(step.id)
+            remember_key = str(
+                action.get("remember_match_as")
+                or action.get("exclude_match_as")
+                or ""
+            ).strip()
+            if _truthy(str(action.get("remember_match", "false"))) and not remember_key:
+                remember_key = step.id
+            if remember_key:
+                padding = int(action.get("exclude_padding", 6))
+                automation.remember_match_exclusion(remember_key, result.located, padding=padding)
         except RuntimeError as exc:
             policy, target = _failure_policy(action)
             runner.on_log(f"[flow] {label}: step failed, policy={policy}: {exc}")
@@ -814,8 +1071,69 @@ def _run_flow_action_once(
             groups,
             params,
             default_delay_ms=default_delay_ms,
+            template_dir=template_dir,
+            flow_dir=flow_dir,
+            rules=rules,
             label_prefix=f"{label}.{group_name}",
             window_context=window_context,
+            runtime=runtime,
+        )
+    elif action_type in {"flow", "run_flow", "subflow"}:
+        nested_flow = str(
+            action.get("flow") or action.get("path") or action.get("file") or ""
+        ).strip()
+        if not nested_flow:
+            raise ValueError(f"Missing flow path for flow action {action_index}")
+        nested_path = _resolve_flow_path(nested_flow, flow_dir)
+        nested_overrides = dict(params)
+        raw_action_params = action.get("params")
+        if isinstance(raw_action_params, dict):
+            nested_overrides.update(
+                {str(key): str(value) for key, value in raw_action_params.items()}
+            )
+        (
+            nested_steps,
+            nested_actions,
+            nested_groups,
+            nested_default_delay_ms,
+            nested_params,
+            nested_config,
+        ) = _load_flow(nested_path, template_dir, overrides=nested_overrides)
+        print(f"[flow] {label}: flow {nested_path.name}")
+        nested_runner = StepRunner(
+            automation,
+            list(nested_steps.values()),
+            debug_dir=runner.debug_dir,
+            on_log=runner.on_log,
+        )
+        nested_window_context = dict(window_context)
+        if nested_config.get("pname"):
+            nested_window_context["pname"] = nested_config["pname"]
+        if nested_config.get("window_role"):
+            nested_window_context["window_role"] = nested_config["window_role"]
+        nested_context_keys = (
+            "title_contains",
+            "class_contains",
+            "window_timeout_ms",
+            *WINDOW_SIZE_FILTER_KEYS,
+        )
+        for key in nested_context_keys:
+            if nested_config.get(key):
+                nested_window_context[key] = nested_config[key]
+        _run_flow_actions(
+            automation,
+            nested_runner,
+            nested_steps,
+            nested_actions,
+            nested_groups,
+            nested_params,
+            default_delay_ms=nested_default_delay_ms,
+            template_dir=template_dir,
+            flow_dir=nested_path.parent,
+            rules=_flow_rules(nested_config),
+            label_prefix=f"{label}.{nested_path.stem}",
+            window_context=nested_window_context,
+            runtime=runtime,
         )
     elif action_type == "switch_window":
         force = _truthy(str(action.get("force", "false")))
@@ -865,6 +1183,20 @@ def _run_flow_action_once(
         _clear_window_size_filters(window_context)
         window_context.update({key: str(value) for key, value in size_filters.items()})
         print(f"[flow] {label}: switched window 0x{hwnd:X} role={window_role}")
+    elif action_type == "delay":
+        print(f"[flow] {label}: delay {_action_delay_ms(action, default_delay_ms)} ms")
+    elif action_type in {"clear_exclusions", "clear_match_exclusions"}:
+        key = str(action.get("key") or action.get("name") or "").strip()
+        automation.clear_match_exclusions(key or None)
+        print(f"[flow] {label}: clear exclusions {key or '*'}")
+    elif action_type == "goto":
+        target = str(action.get("target") or action.get("to") or action.get("goto") or "").strip()
+        if not target:
+            raise ValueError(f"Missing target for goto action {action_index}")
+        return {"goto": target}
+    elif action_type in {"stop", "end"}:
+        print(f"[flow] {label}: stop")
+        return {"stop": "1"}
     else:
         key = str(action.get("key") or action.get("value") or "").strip()
         if not key:
@@ -971,7 +1303,8 @@ def _condition_matches(condition: str, params: dict[str, str]) -> bool:
             left, right = text.split(operator, 1)
             left_value = _condition_value(left.strip(), params)
             right_value = _condition_value(right.strip(), params)
-            return left_value != right_value if operator == "!=" else left_value == right_value
+            equal = _condition_equal(left_value, right_value)
+            return not equal if operator == "!=" else equal
     return _truthy(_condition_value(text, params))
 
 
@@ -999,6 +1332,208 @@ def _failure_policy(action: dict) -> tuple[str, str | None]:
     return (policy, None)
 
 
+def _run_wanjie_equipment_select(
+    automation: ImageAutomation,
+    runner: StepRunner,
+    steps: dict[str, AutomationStep],
+    rules: list[dict],
+    action: dict,
+    label: str,
+    default_delay_ms: int,
+    template_dir: Path,
+) -> None:
+    enabled_rules = _enabled_equipment_rules(rules, action)
+    if not enabled_rules:
+        print(f"[flow] {label}: no enabled equipment rules")
+        return
+    left_region = str(action.get("left_region") or "").strip()
+    right_region = str(action.get("right_region") or "").strip()
+    if not left_region or not right_region:
+        raise ValueError(f"Missing left_region/right_region for {label}")
+    rounds = max(1, int(action.get("rounds", action.get("times", 15))))
+    next_step_name = str(action.get("next_step") or "next_floor").strip()
+    next_delay_ms = int(action.get("next_delay_ms", 3000))
+    select_delay_ms = int(action.get("select_delay_ms", default_delay_ms))
+    tie_break = str(action.get("tie_break") or "left").strip().lower()
+    if tie_break not in {"left", "right"}:
+        tie_break = "left"
+
+    print(
+        f"[flow] {label}: wanjie equipment rounds={rounds}, "
+        f"rules={','.join(str(rule.get('id')) for rule in enabled_rules)}"
+    )
+    for round_index in range(1, rounds + 1):
+        side_matches = {
+            "left": _match_equipment_side(
+                automation,
+                enabled_rules,
+                left_region,
+                template_dir,
+                side="left",
+                round_index=round_index,
+            ),
+            "right": _match_equipment_side(
+                automation,
+                enabled_rules,
+                right_region,
+                template_dir,
+                side="right",
+                round_index=round_index,
+            ),
+        }
+        left_score = _equipment_score(enabled_rules, side_matches["left"])
+        right_score = _equipment_score(enabled_rules, side_matches["right"])
+        if not any(left_score) and not any(right_score):
+            print(f"[flow] {label}: round {round_index}, no match, click next floor")
+            if next_step_name not in steps:
+                raise KeyError(f"Unknown next floor step: {next_step_name}")
+            runner.run_step(next_step_name)
+            if next_delay_ms > 0:
+                time.sleep(next_delay_ms / 1000)
+            continue
+
+        chosen_side = _choose_equipment_side(left_score, right_score, tie_break)
+        chosen_result = _best_equipment_match(enabled_rules, side_matches[chosen_side])
+        if chosen_result is None:
+            raise RuntimeError(f"No located image for chosen equipment side: {chosen_side}")
+        chosen_rule = chosen_result.target.name.split(":")[-1]
+        print(
+            f"[flow] {label}: round {round_index}, choose {chosen_side} by {chosen_rule}, "
+            f"left={left_score}, right={right_score}"
+        )
+        automation.click(
+            chosen_result.target,
+            settle_ms=_optional_int(action.get("click_settle_ms")),
+        )
+        if select_delay_ms > 0:
+            time.sleep(select_delay_ms / 1000)
+
+
+def _enabled_equipment_rules(rules: list[dict], action: dict) -> list[dict]:
+    selected = action.get("rules") or []
+    if isinstance(selected, str):
+        selected = [part.strip() for part in selected.split(",") if part.strip()]
+    selected_list = [str(item).strip() for item in selected if str(item).strip()]
+    selected_ids = set(selected_list)
+    enabled: list[dict] = []
+    for rule in rules:
+        rule_id = str(rule.get("id") or rule.get("name") or "").strip()
+        if selected_ids and rule_id not in selected_ids:
+            continue
+        if not _truthy(str(rule.get("enabled", "true"))):
+            continue
+        if not str(rule.get("template") or "").strip():
+            continue
+        item = dict(rule)
+        item["_id"] = rule_id
+        item["_priority"] = int(item.get("priority", 1000))
+        enabled.append(item)
+    if selected_ids:
+        order = {rule_id: index for index, rule_id in enumerate(selected_list)}
+        enabled.sort(key=lambda item: order.get(str(item.get("_id")), 1000))
+        return enabled
+    enabled.sort(key=lambda item: (int(item.get("_priority", 1000)), str(item.get("_id"))))
+    return enabled
+
+
+def _match_equipment_side(
+    automation: ImageAutomation,
+    rules: list[dict],
+    region: str,
+    template_dir: Path,
+    *,
+    side: str,
+    round_index: int,
+) -> dict[str, object]:
+    matches: dict[str, object] = {}
+    for rule in rules:
+        rule_id = str(rule.get("_id") or rule.get("id") or "").strip()
+        target = template_target_from_step(
+            _step_config_from_rule(rule, region),
+            template_dir=template_dir,
+            name=f"wanjie:{side}:{round_index}:{rule_id}",
+        )
+        located = automation.wait(target)
+        matches[rule_id] = located
+        print(
+            f"[wanjie] round {round_index} {side} {rule_id}: "
+            f"{'found' if located.found else 'not_found'} "
+            f"conf={located.match.confidence:.3f}"
+        )
+    return matches
+
+
+def _step_config_from_rule(rule: dict, region: str) -> ImageFindStepConfig:
+    kwargs = {
+        "template": Path(str(rule["template"])).name,
+        "region": region,
+    }
+    for field, caster in (
+        ("threshold", float),
+        ("loop_count", int),
+        ("interval_ms", int),
+        ("min_scale", float),
+        ("max_scale", float),
+        ("scale_step", float),
+    ):
+        value = rule.get(field)
+        if value not in (None, ""):
+            kwargs[field] = caster(value)
+    match_mode = rule.get("match_mode")
+    if match_mode not in (None, ""):
+        kwargs["match_mode"] = str(match_mode)
+    return ImageFindStepConfig(**kwargs)
+
+
+def _equipment_score(rules: list[dict], matches: dict[str, object]) -> tuple[int, ...]:
+    score: list[int] = []
+    for rule in rules:
+        score.append(1 if _equipment_rule_matched(rule, matches) else 0)
+    return tuple(score)
+
+
+def _equipment_rule_matched(rule: dict, matches: dict[str, object]) -> bool:
+    rule_id = str(rule.get("_id") or rule.get("id") or "").strip()
+    located = matches.get(rule_id)
+    if not getattr(located, "found", False):
+        return False
+    for required_id in _equipment_rule_requires(rule):
+        required = matches.get(required_id)
+        if not getattr(required, "found", False):
+            return False
+    return True
+
+
+def _equipment_rule_requires(rule: dict) -> list[str]:
+    requires = rule.get("requires") or rule.get("require") or rule.get("all_of") or []
+    if isinstance(requires, str):
+        return [part.strip() for part in requires.split(",") if part.strip()]
+    if isinstance(requires, list):
+        return [str(part).strip() for part in requires if str(part).strip()]
+    return []
+
+
+def _choose_equipment_side(
+    left_score: tuple[int, ...],
+    right_score: tuple[int, ...],
+    tie_break: str,
+) -> str:
+    if left_score > right_score:
+        return "left"
+    if right_score > left_score:
+        return "right"
+    return tie_break
+
+
+def _best_equipment_match(rules: list[dict], matches: dict[str, object]):
+    for rule in rules:
+        rule_id = str(rule.get("_id") or rule.get("id") or "").strip()
+        located = matches.get(rule_id)
+        if _equipment_rule_matched(rule, matches):
+            return located
+    return None
+
+
 def _condition_value(value: str, params: dict[str, str]) -> str:
     text = value.strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"'}:
@@ -1006,6 +1541,15 @@ def _condition_value(value: str, params: dict[str, str]) -> str:
     if text in params:
         return params[text]
     return text
+
+
+def _condition_equal(left: str, right: str) -> bool:
+    left_normalized = left.strip().lower()
+    right_normalized = right.strip().lower()
+    boolean_values = {"true", "false", "1", "0", "yes", "no", "on", "off"}
+    if left_normalized in boolean_values and right_normalized in boolean_values:
+        return _truthy(left_normalized) == _truthy(right_normalized)
+    return left == right
 
 
 def _truthy(value: str) -> bool:
@@ -1019,6 +1563,17 @@ def _step_with_action(step: AutomationStep, action: str) -> AutomationStep:
         target=step.target,
         action=action,
         button=step.button,
+        click_settle_ms=step.click_settle_ms,
+    )
+
+
+def _step_with_click_settle_ms(step: AutomationStep, click_settle_ms: int) -> AutomationStep:
+    return AutomationStep(
+        id=step.id,
+        target=step.target,
+        action=step.action,
+        button=step.button,
+        click_settle_ms=click_settle_ms,
     )
 
 

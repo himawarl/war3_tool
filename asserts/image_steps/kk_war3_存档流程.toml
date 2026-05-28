@@ -1,0 +1,211 @@
+[flow]
+name = "存档流程"
+pname = "War3.exe"
+window_role = "main"
+default_delay_ms = 100
+
+[params]
+lab_time = 10
+discard_all = false
+choose_gold = true
+replace_gold = false
+
+[steps.clear_game]
+desc = "点击通关"
+template = "war3_通关.png"
+region = "39.93%,20.12%,18.42%,47.03%"
+loop_count = 10
+
+[steps.save_npc1]
+desc = "点击存档 NPC1"
+template = "war3_存档NPC1_12_4.png"
+region = "33.03%,24.61%,11.64%,13.45%"
+loop_count = 35
+
+[steps.save_lab]
+desc = "点击存档实验室"
+template = "war3_存档实验室.png"
+region = "71.91%,76.24%,19.74%,23.76%"
+loop_count = 20
+
+[steps.save_tarot]
+desc = "点击存档塔罗会"
+template = "war3_存档塔罗会.png"
+region = "71.91%,76.24%,19.74%,23.76%"
+loop_count = 20
+
+[steps.save_wanjie]
+desc = "点击存档万界楼"
+template = "war3_存档万界楼.png"
+region = "71.91%,76.24%,19.74%,23.76%"
+loop_count = 20
+
+[steps.save_npc2]
+desc = "点击存档 NPC2"
+template = "war3_存档NPC2_2.png"
+region = "33.09%,37.94%,8.49%,12.00%"
+loop_count = 20
+
+[steps.save_huashan]
+desc = "点击存档2华山论剑"
+template = "war3_存档2华山论剑.png"
+region = "71.91%,76.24%,19.74%,23.76%"
+loop_count = 20
+
+[steps.clear_confirm]
+desc = "点击通关确定"
+template = "war3_华山论剑_成功确定.png"
+region = "40.46%,43.39%,19.74%,22.18%"
+loop_count = 10
+match_mode = "color"
+
+[[actions]]
+desc = "等待通关时间锚点"
+type = "wait_time_anchor"
+name = "clear_game"
+
+[[actions]]
+desc = "从通关开始"
+type = "click_step"
+step = "clear_game"
+delay_ms = 300
+
+[[actions]]
+desc = "打开存档菜单"
+type = "loop"
+run = "open_save_menu"
+
+[[actions]]
+desc = "选择存档 NPC1"
+type = "click_step"
+step = "save_npc1"
+delay_ms = 300
+
+[[actions]]
+desc = "依次按 Q W E R A S D F C"
+type = "loop"
+run = "save_keys"
+
+[[actions]]
+desc = "等待存档完成"
+type = "delay"
+delay_ms = 10000
+
+[[actions]]
+desc = "点击存档实验室，等待 lab_time 秒后按 F2"
+type = "click_step"
+step = "save_lab"
+delay_s = "{lab_time}"
+
+[[actions]]
+desc = "再次打开存档菜单"
+type = "loop"
+run = "open_save_menu"
+
+[[actions]]
+desc = "再次选择存档 NPC1"
+type = "click_step"
+step = "save_npc1"
+delay_ms = 300
+
+[[actions]]
+desc = "点击存档塔罗会"
+type = "click_step"
+step = "save_tarot"
+delay_ms = 1000
+
+[[actions]]
+desc = "进入塔罗会"
+type = "key"
+key = "D"
+delay_ms = 5000
+
+[[actions]]
+desc = "执行塔罗会流程"
+type = "flow"
+flow = "kk_war3_塔罗会.toml"
+params = { skip_open = "true" }
+
+[[actions]]
+desc = "塔罗会结束后再次打开存档菜单"
+type = "loop"
+run = "open_save_menu"
+
+[[actions]]
+desc = "再次选择存档 NPC1"
+type = "click_step"
+step = "save_npc1"
+delay_ms = 300
+
+[[actions]]
+desc = "点击存档万界楼"
+type = "click_step"
+step = "save_wanjie"
+delay_ms = 300
+
+[[actions]]
+desc = "执行万界楼流程"
+type = "flow"
+flow = "kk_war3_万界楼.toml"
+params = { skip_open = "true" }
+
+[[actions]]
+desc = "万界楼结束后 F2 回城"
+type = "key"
+key = "F2"
+delay_ms = 1000
+
+[[actions]]
+desc = "执行黑市商店流程"
+type = "flow"
+flow = "kk_war3_黑市商店.toml"
+
+[[actions]]
+desc = "黑市结束后打开存档菜单"
+type = "loop"
+run = "open_save_menu"
+
+[[actions]]
+desc = "选择存档 NPC2"
+type = "click_step"
+step = "save_npc2"
+delay_ms = 300
+
+[[actions]]
+desc = "NPC2 按 Q"
+type = "keys"
+keys = ["Q"]
+interval_ms = 200
+delay_ms = 5000
+
+[[actions]]
+desc = "点击华山论剑"
+type = "click_step"
+step = "save_huashan"
+delay_ms = 30000
+
+[[actions]]
+desc = "点击确定"
+type = "click_step"
+step = "clear_confirm"
+
+[[groups.open_save_menu]]
+type = "key"
+key = "F2"
+delay_ms = 1000
+
+[[groups.open_save_menu]]
+type = "key"
+key = "F1"
+delay_ms = 300
+
+
+[[groups.open_save_menu]]
+type = "key"
+key = "D"
+delay_ms = 300
+
+[[groups.save_keys]]
+type = "keys"
+keys = ["Q", "W", "E", "R", "A", "S", "D", "F", "C"]
+interval_ms = 200

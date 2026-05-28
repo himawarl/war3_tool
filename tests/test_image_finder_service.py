@@ -44,6 +44,23 @@ def test_find_template_locates_exact_match() -> None:
     assert match.center == (91, 53)
 
 
+def test_find_template_color_mode_rejects_same_shape_different_color() -> None:
+    template = np.zeros((24, 36, 3), dtype=np.uint8)
+    template[:] = (20, 180, 240)
+    cv2.rectangle(template, (3, 3), (32, 20), (255, 255, 255), 2)
+    source = np.zeros((80, 100, 3), dtype=np.uint8)
+    wrong_color = template.copy()
+    wrong_color[:, :] = (240, 60, 20)
+    cv2.rectangle(wrong_color, (3, 3), (32, 20), (255, 255, 255), 2)
+    source[30:54, 40:76] = wrong_color
+
+    gray_match = find_template(source, template, threshold=0.9)
+    color_match = find_template(source, template, threshold=0.9, match_mode="color")
+
+    assert gray_match.confidence > color_match.confidence
+    assert not color_match.found
+
+
 def test_read_and_write_image_support_chinese_paths(tmp_path) -> None:
     path = tmp_path / "金色塔罗牌.png"
     source = _pattern_template()
@@ -135,6 +152,7 @@ def test_image_find_step_toml_writes_non_default_options(tmp_path) -> None:
             min_scale=0.9,
             max_scale=1.1,
             scale_step=0.02,
+            match_mode="color",
         ),
     )
 
@@ -146,6 +164,7 @@ def test_image_find_step_toml_writes_non_default_options(tmp_path) -> None:
         "min_scale = 0.9\n"
         "max_scale = 1.1\n"
         "scale_step = 0.02\n"
+        'match_mode = "color"\n'
     )
     loaded = load_image_find_step(path)
 
@@ -153,6 +172,7 @@ def test_image_find_step_toml_writes_non_default_options(tmp_path) -> None:
     assert loaded.threshold == 0.92
     assert loaded.loop_count == 3
     assert loaded.interval_ms == 250
+    assert loaded.match_mode == "color"
 
 
 def test_image_find_step_toml_accepts_retry_aliases(tmp_path) -> None:

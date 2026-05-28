@@ -12,6 +12,7 @@ import numpy as np
 from PySide6.QtCore import QPoint, QRect, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QComboBox,
     QDialog,
@@ -37,10 +38,13 @@ from PySide6.QtWidgets import (
 from war3_tool.tools.image_finder.service import (
     DEFAULT_STEP_INTERVAL_MS,
     DEFAULT_STEP_LOOP_COUNT,
+    DEFAULT_STEP_MATCH_MODE,
     DEFAULT_STEP_MAX_SCALE,
     DEFAULT_STEP_MIN_SCALE,
     DEFAULT_STEP_SCALE_STEP,
     DEFAULT_STEP_THRESHOLD,
+    MATCH_MODE_COLOR,
+    MATCH_MODE_GRAY,
     ImageFindStepConfig,
     ImageMatch,
     WindowTarget,
@@ -414,6 +418,7 @@ class _ImageFindThread(QThread):
         min_scale: float,
         max_scale: float,
         scale_step: float,
+        match_mode: str,
         stop_event: threading.Event,
     ) -> None:
         super().__init__()
@@ -428,6 +433,7 @@ class _ImageFindThread(QThread):
         self._min_scale = min_scale
         self._max_scale = max_scale
         self._scale_step = scale_step
+        self._match_mode = match_mode
         self._stop_event = stop_event
 
     def run(self) -> None:
@@ -461,6 +467,7 @@ class _ImageFindThread(QThread):
                 min_scale=self._min_scale,
                 max_scale=self._max_scale,
                 scale_step=self._scale_step,
+                match_mode=self._match_mode,
             )
             match = offset_match(match_local, (x, y))
             candidate = _SourceCandidate(
@@ -625,6 +632,7 @@ class ImageFinderPanel(QWidget):
         self._min_scale = QDoubleSpinBox()
         self._max_scale = QDoubleSpinBox()
         self._scale_step = QDoubleSpinBox()
+        self._match_mode = QComboBox()
         self._save_step_button = QPushButton("保存步骤")
         self._find_once_button = QPushButton("找一次")
         self._start_loop_button = QPushButton("循环找图")
@@ -634,7 +642,8 @@ class ImageFinderPanel(QWidget):
         self._crop_preview = QLabel("找到的图片")
         self._log = QLabel("")
         self._result_log = QListWidget()
-        self._result_log.setMaximumHeight(120)
+        self._result_log.setMinimumHeight(180)
+        self._result_log.setMaximumHeight(240)
 
         self._build_layout()
         self._connect_signals()
@@ -682,12 +691,16 @@ class ImageFinderPanel(QWidget):
         self._threshold.setSingleStep(0.01)
         self._threshold.setDecimals(2)
         self._threshold.setValue(DEFAULT_STEP_THRESHOLD)
+        self._match_mode.addItem("灰度", MATCH_MODE_GRAY)
+        self._match_mode.addItem("颜色", MATCH_MODE_COLOR)
+        self._match_mode.setCurrentIndex(0 if DEFAULT_STEP_MATCH_MODE == MATCH_MODE_GRAY else 1)
         self._loop_count.setRange(1, 10000)
         self._loop_count.setValue(DEFAULT_STEP_LOOP_COUNT)
         self._interval_ms.setRange(0, 60_000)
         self._interval_ms.setValue(DEFAULT_STEP_INTERVAL_MS)
         self._interval_ms.setSuffix(" ms")
         for spin_box in (self._threshold, self._loop_count, self._interval_ms):
+            spin_box.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
             spin_box.setMaximumWidth(120)
 
         timing_row = QHBoxLayout()
@@ -698,6 +711,8 @@ class ImageFinderPanel(QWidget):
         timing_row.addWidget(self._loop_count)
         timing_row.addWidget(QLabel("间隔"))
         timing_row.addWidget(self._interval_ms)
+        timing_row.addWidget(QLabel("模式"))
+        timing_row.addWidget(self._match_mode)
         timing_row.addStretch(1)
         form.addRow("参数", timing_row)
 
@@ -713,6 +728,7 @@ class ImageFinderPanel(QWidget):
         self._scale_step.setValue(DEFAULT_STEP_SCALE_STEP)
         for spin_box in (self._min_scale, self._max_scale, self._scale_step):
             spin_box.setDecimals(2)
+            spin_box.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
             spin_box.setMaximumWidth(110)
         scale_grid.setHorizontalSpacing(8)
         scale_grid.addWidget(QLabel("最小"), 0, 0)
@@ -795,6 +811,7 @@ class ImageFinderPanel(QWidget):
         self._window_picker.selected.connect(self._set_selected_window)
         self._window_picker.cancelled.connect(self._on_window_pick_cancelled)
         self._result_log.itemClicked.connect(self._show_logged_result)
+        self._result_log.currentItemChanged.connect(self._show_current_logged_result)
         self._template_picker.image_pasted.connect(self._save_pasted_template_image)
         self._template_picker.file_selected.connect(self._remember_template_file_name)
 
@@ -825,6 +842,7 @@ class ImageFinderPanel(QWidget):
             min_scale=self._min_scale.value(),
             max_scale=self._max_scale.value(),
             scale_step=self._scale_step.value(),
+            match_mode=str(self._match_mode.currentData() or DEFAULT_STEP_MATCH_MODE),
         )
         save_image_find_step(path, config)
         self._status.setText(f"步骤已保存: {path.name}")
@@ -1111,6 +1129,7 @@ class ImageFinderPanel(QWidget):
             min_scale=min(self._min_scale.value(), self._max_scale.value()),
             max_scale=max(self._min_scale.value(), self._max_scale.value()),
             scale_step=self._scale_step.value(),
+            match_mode=str(self._match_mode.currentData() or DEFAULT_STEP_MATCH_MODE),
             stop_event=self._stop_event,
         )
         self._thread.result.connect(self._show_result)
@@ -1162,6 +1181,14 @@ class ImageFinderPanel(QWidget):
         result = item.data(Qt.ItemDataRole.UserRole)
         if isinstance(result, FindResult):
             self._display_result(result)
+
+    def _show_current_logged_result(
+        self,
+        current: QListWidgetItem | None,
+        _previous: QListWidgetItem | None,
+    ) -> None:
+        if current is not None:
+            self._show_logged_result(current)
 
     def _on_failed(self, message: str) -> None:
         self._restore_after_window_find()

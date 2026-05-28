@@ -1,0 +1,299 @@
+[flow]
+name = "游戏开始"
+pname = "Platform.exe"
+window_role = "child"
+window_min_width = 900
+window_min_height = 600
+window_max_width = 1100
+window_max_height = 800
+window_timeout_ms = 15000
+default_delay_ms = 100
+
+[params]
+game_start_to_war3_switch_delay_ms = 10000
+game_load_after_war3_switch_delay_ms = 25000
+after_difficulty_delay_ms = 3500
+after_tower_delay_ms = 2000
+card_pick_delay_ms = 1000
+after_cards_delay_ms = 3000
+after_magic_delay_ms = 500
+courage_delay_ms = 300
+after_courage_page_delay_ms = 300
+after_f1_delay_ms = 500
+clear_confirm_delay_minutes = 30
+
+[steps.start_game]
+desc = "点击开始游戏"
+template = "开始游戏.png"
+region = "28.09%,21.16%,67.24%,65.71%"
+threshold = 0.9
+
+[steps.difficulty_49]
+desc = "选择难度 49"
+template = "难度49_4.png"
+region = "36.18%,59.64%,26.38%,23.76%"
+threshold = 0.9
+
+[steps.magic_tower]
+desc = "点击魔塔"
+template = "war3_魔塔.png"
+region = "40.92%,17.82%,38.42%,55.88%"
+threshold = 0.9
+loop_count = 5
+
+[steps.weapon_card]
+desc = "选择武器卡片"
+template = "war3_武器卡片_9_2.png"
+region = "14.01%,11.76%,74.67%,58.55%"
+threshold = 0.85
+loop_count = 5
+
+[steps.card_card]
+desc = "选择卡牌卡片"
+template = "war3_卡牌卡片_9_1.png"
+region = "14.01%,11.76%,74.67%,58.55%"
+threshold = 0.85
+loop_count = 5
+
+[steps.helmet_card]
+desc = "选择头盔卡片"
+template = "war3_头盔卡片_9_3.png"
+region = "14.01%,11.76%,74.67%,58.55%"
+threshold = 0.85
+loop_count = 5
+
+[steps.magic_icon]
+desc = "点击魔化图标"
+template = "war3_魔化_3.png"
+region = "32.17%,15.76%,27.57%,41.94%"
+threshold = 0.9
+loop_count = 5
+
+[steps.magic_npc]
+desc = "点击魔化 NPC"
+template = "war3_魔化NPC_7.png"
+region = "32.17%,15.76%,27.57%,41.94%"
+threshold = 0.85
+retry_count = 100
+retry_interval_ms = 300
+
+[steps.courage_1]
+desc = "点击勇气 1"
+template = "war3_勇气1.png"
+region = "69.87%,70.06%,21.58%,29.94%"
+threshold = 0.85
+loop_count = 5
+
+[steps.courage_2]
+desc = "点击勇气 2"
+template = "war3_勇气1_2.png"
+region = "69.87%,70.06%,21.58%,29.94%"
+threshold = 0.85
+loop_count = 5
+
+[steps.courage_3]
+desc = "点击勇气 3"
+template = "war3_勇气_9_3.png"
+region = "79.67%,68.97%,13.36%,30.55%"
+threshold = 0.85
+loop_count = 5
+
+[steps.courage_next_page]
+desc = "勇气下一页"
+template = "war3_勇气下一页_9.png"
+region = "80.86%,71.27%,10.92%,28.12%"
+loop_count = 10
+
+[steps.courage_4]
+desc = "点击勇气 4"
+template = "war3_勇气_9_4.png"
+region = "80.86%,71.27%,10.92%,28.12%"
+loop_count = 10
+
+[steps.courage_5]
+desc = "点击勇气 5"
+template = "war3_勇气_9_5.png"
+region = "80.86%,71.27%,10.92%,28.12%"
+loop_count = 10
+
+[steps.courage_6]
+desc = "点击勇气 6"
+template = "war3_勇气_9_6.png"
+region = "80.86%,71.27%,10.92%,28.12%"
+loop_count = 10
+
+[steps.courage_7]
+desc = "点击勇气 7"
+template = "war3_勇气_10_1.png"
+region = "80.86%,71.27%,10.92%,28.12%"
+loop_count = 10
+
+[steps.courage_8]
+desc = "点击勇气 8"
+template = "war3_勇气_10_4.png"
+region = "80.86%,71.27%,10.92%,28.12%"
+loop_count = 10
+
+[steps.courage_9]
+desc = "点击勇气 9"
+template = "war3_勇气_10_5.png"
+region = "80.86%,71.27%,10.92%,28.12%"
+loop_count = 10
+
+[steps.clear_confirm]
+desc = "点击通关确定"
+template = "war3_通过确定_12.png"
+region = "39.34%,17.21%,21.05%,51.88%"
+loop_count = 5
+
+[[actions]]
+desc = "点击游戏开始，等待 War3 启动"
+type = "click_step"
+step = "start_game"
+delay_ms = "{game_start_to_war3_switch_delay_ms}"
+
+[[actions]]
+desc = "切换到 War3 窗口，继续等待加载完成"
+type = "switch_window"
+pname = "War3.exe"
+window_role = "main"
+window_timeout_ms = 15000
+delay_ms = "{game_load_after_war3_switch_delay_ms}"
+
+[[actions]]
+desc = "加载完毕后选择难度"
+type = "click_step"
+step = "difficulty_49"
+delay_ms = "{after_difficulty_delay_ms}"
+
+[[actions]]
+desc = "选择难度后点击魔塔"
+type = "click_step"
+step = "magic_tower"
+delay_ms = "{after_tower_delay_ms}"
+
+[[actions]]
+desc = "选择武器卡片前按 F"
+type = "key"
+key = "f"
+delay_ms = "{card_pick_delay_ms}"
+
+[[actions]]
+desc = "选择武器卡片"
+type = "click_step"
+step = "weapon_card"
+delay_ms = "{card_pick_delay_ms}"
+
+[[actions]]
+desc = "选择卡牌卡片前按 F"
+type = "key"
+key = "f"
+delay_ms = "{card_pick_delay_ms}"
+
+[[actions]]
+desc = "选择卡牌卡片"
+type = "click_step"
+step = "card_card"
+delay_ms = "{card_pick_delay_ms}"
+
+[[actions]]
+desc = "选择头盔卡片前按 F"
+type = "key"
+key = "f"
+delay_ms = "{card_pick_delay_ms}"
+
+[[actions]]
+desc = "选择头盔卡片，选完后等待"
+type = "click_step"
+step = "helmet_card"
+delay_ms = "{after_cards_delay_ms}"
+
+[[actions]]
+desc = "点击魔化图标"
+type = "click_step"
+step = "magic_icon"
+delay_ms = "{after_magic_delay_ms}"
+
+[[actions]]
+desc = "点击魔化 NPC"
+type = "click_step"
+step = "magic_npc"
+delay_ms = "{after_magic_delay_ms}"
+
+[[actions]]
+desc = "点击勇气 1"
+type = "click_step"
+step = "courage_1"
+delay_ms = "{courage_delay_ms}"
+
+[[actions]]
+desc = "点击勇气 2"
+type = "click_step"
+step = "courage_2"
+delay_ms = "{courage_delay_ms}"
+
+[[actions]]
+desc = "点击勇气 3"
+type = "click_step"
+step = "courage_3"
+delay_ms = "{courage_delay_ms}"
+
+[[actions]]
+desc = "勇气第一页完成，点击下一页"
+type = "click_step"
+step = "courage_next_page"
+delay_ms = "{after_courage_page_delay_ms}"
+
+[[actions]]
+desc = "点击勇气 4"
+type = "click_step"
+step = "courage_4"
+delay_ms = "{courage_delay_ms}"
+
+[[actions]]
+desc = "点击勇气 5"
+type = "click_step"
+step = "courage_5"
+delay_ms = "{courage_delay_ms}"
+
+[[actions]]
+desc = "点击勇气 6"
+type = "click_step"
+step = "courage_6"
+delay_ms = "{courage_delay_ms}"
+
+[[actions]]
+desc = "勇气第二页完成，点击下一页"
+type = "click_step"
+step = "courage_next_page"
+delay_ms = "{after_courage_page_delay_ms}"
+
+[[actions]]
+desc = "点击勇气 7"
+type = "click_step"
+step = "courage_7"
+delay_ms = "{courage_delay_ms}"
+
+[[actions]]
+desc = "点击勇气 8"
+type = "click_step"
+step = "courage_8"
+delay_ms = "{courage_delay_ms}"
+
+[[actions]]
+desc = "点击勇气 9"
+type = "click_step"
+step = "courage_9"
+delay_ms = "{courage_delay_ms}"
+
+[[actions]]
+desc = "勇气点击完成，按 F1"
+type = "key"
+key = "f1"
+delay_ms = "{after_f1_delay_ms}"
+
+[[actions]]
+desc = "记录通关时间锚点"
+type = "set_time_anchor"
+name = "clear_game"
+delay_min = "{clear_confirm_delay_minutes}"

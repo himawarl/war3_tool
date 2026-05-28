@@ -82,6 +82,7 @@ class FindOptions:
     scale_step: float = 0.05
     timeout_s: float = 3.0
     interval_s: float = 0.1
+    match_mode: str = "gray"
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +110,7 @@ def template_target_from_step(
             min_scale=config.min_scale,
             max_scale=config.max_scale,
             scale_step=config.scale_step,
+            match_mode=config.match_mode,
         ),
     )
 
@@ -172,6 +174,7 @@ class ImageAutomation:
         self.input_controller = input_controller or _LocalInputController()
         self._source_provider = source_provider
         self._sleep = sleep
+        self._match_exclusions: dict[str, list[Rect]] = {}
         if activate_on_start:
             self.activate()
 
@@ -216,6 +219,11 @@ class ImageAutomation:
             search_rect = target.region.to_rect(source.size)
             left, top, width, height = search_rect
             search_image = source.image[top : top + height, left : left + width]
+            search_image = self._search_image_with_exclusions(
+                target.name,
+                search_image,
+                offset=(left, top),
+            )
             local_match = find_template(
                 search_image,
                 template,
@@ -223,6 +231,7 @@ class ImageAutomation:
                 min_scale=target.options.min_scale,
                 max_scale=target.options.max_scale,
                 scale_step=target.options.scale_step,
+                match_mode=target.options.match_mode,
             )
             match = offset_match(local_match, (left, top))
             result = LocatedImage(target, source, match, search_rect)
@@ -244,7 +253,13 @@ class ImageAutomation:
             last_result = self.find(target)
         return last_result
 
-    def click(self, target: TemplateTarget, *, button: str = "left") -> LocatedImage:
+    def click(
+        self,
+        target: TemplateTarget,
+        *,
+        button: str = "left",
+        settle_ms: int | None = None,
+    ) -> LocatedImage:
         result = self.wait(target)
         if not result.found or result.screen_center is None:
             raise RuntimeError(
@@ -255,7 +270,7 @@ class ImageAutomation:
             if not _windows_post_click(hwnd, result.screen_center, button):
                 raise RuntimeError(f"Background click failed for hwnd 0x{hwnd:X}")
             return result
-        self.input_controller.click(result.screen_center, button)
+        self.input_controller.click(result.screen_center, button, settle_ms=settle_ms)
         return result
 
     def move_to(self, target: TemplateTarget) -> LocatedImage:
@@ -315,6 +330,53 @@ class ImageAutomation:
         self._sleep(0.08)
         return True
 
+    def remember_match_exclusion(
+        self,
+        key: str,
+        result: LocatedImage,
+        *,
+        padding: int = 6,
+    ) -> None:
+        if not key or result.match.bbox is None:
+            return
+        x, y, width, height = result.match.bbox
+        rect = (
+            max(0, x - padding),
+            max(0, y - padding),
+            max(1, width + padding * 2),
+            max(1, height + padding * 2),
+        )
+        self._match_exclusions.setdefault(key, []).append(rect)
+
+    def clear_match_exclusions(self, key: str | None = None) -> None:
+        if key is None:
+            self._match_exclusions.clear()
+            return
+        self._match_exclusions.pop(key, None)
+
+    def _search_image_with_exclusions(
+        self,
+        key: str,
+        image: np.ndarray,
+        *,
+        offset: Point,
+    ) -> np.ndarray:
+        exclusions = self._match_exclusions.get(key)
+        if not exclusions:
+            return image
+        masked = image.copy()
+        offset_x, offset_y = offset
+        image_height, image_width = masked.shape[:2]
+        for rect_x, rect_y, rect_width, rect_height in exclusions:
+            left = max(0, rect_x - offset_x)
+            top = max(0, rect_y - offset_y)
+            right = min(image_width, rect_x + rect_width - offset_x)
+            bottom = min(image_height, rect_y + rect_height - offset_y)
+            if right <= left or bottom <= top:
+                continue
+            masked[top:bottom, left:right] = 0
+        return masked
+
     def save_preview(self, result: LocatedImage, path: str | Path) -> Path:
         return write_image(path, result.preview())
 
@@ -328,9 +390,9 @@ class _LocalInputController:
         self._mouse_module = mouse
         self._mouse = mouse.Controller()
 
-    def click(self, point: Point, button: str = "left") -> None:
+    def click(self, point: Point, button: str = "left", settle_ms: int | None = None) -> None:
         self.move_to(point)
-        time.sleep(0.12)
+        time.sleep(max(0, settle_ms if settle_ms is not None else 120) / 1000)
         if sys.platform == "win32" and _windows_mouse_click(button):
             return
         resolved = getattr(

@@ -25,7 +25,12 @@ class _FakeInputController:
         self.events: list[str] = []
         self.position = (200, 200)
 
-    def click(self, point: tuple[int, int], button: str = "left") -> None:
+    def click(
+        self,
+        point: tuple[int, int],
+        button: str = "left",
+        settle_ms: int | None = None,
+    ) -> None:
         self.events.append(f"{button}@{point}")
 
     def move_to(self, point: tuple[int, int]) -> None:
@@ -115,6 +120,30 @@ def test_image_automation_can_displace_mouse() -> None:
 
     assert controller.events == ["move@(300, 100)"]
     assert controller.position == (300, 100)
+
+
+def test_image_automation_excludes_remembered_match_region(tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    template_path = tmp_path / "target.png"
+    template = _write_template(template_path)
+    image = np.zeros((80, 120, 3), dtype=np.uint8)
+    image[20:38, 15:39] = template
+    image[20:38, 70:94] = template
+    target = TemplateTarget(
+        name="target",
+        image_path=template_path,
+        options=FindOptions(threshold=0.95, timeout_s=0),
+    )
+    client = ImageAutomation(
+        source_provider=lambda: [SourceFrame(image=image, origin=(0, 0), method="test")]
+    )
+
+    first = client.find(target)
+    client.remember_match_exclusion("target", first, padding=3)
+    second = client.find(target)
+
+    assert first.screen_center == (27, 29)
+    assert second.screen_center == (82, 29)
 
 
 def test_image_automation_does_not_activate_window_each_step(monkeypatch, tmp_path: Path) -> None:
@@ -293,11 +322,16 @@ def test_step_runner_displaces_mouse_and_retries_once(tmp_path: Path) -> None:
             self.events: list[str] = []
             self.calls = 0
 
-        def click(self, _target: TemplateTarget, button: str = "left") -> LocatedImage:
+        def click(
+            self,
+            _target: TemplateTarget,
+            button: str = "left",
+            settle_ms: int | None = None,
+        ) -> LocatedImage:
             self.calls += 1
             if self.calls == 1:
                 raise RuntimeError("mouse blocked target")
-            self.events.append(f"{button}@{located.screen_center}")
+            self.events.append(f"{button}@{located.screen_center}:{settle_ms}")
             return located
 
         def displace_mouse(self, dx: int = 100, dy: int = -100) -> bool:
@@ -318,7 +352,58 @@ def test_step_runner_displaces_mouse_and_retries_once(tmp_path: Path) -> None:
     result = runner.run_step("click_target", save_preview=False)
 
     assert result.ok
-    assert client.events == ["displace@(100, -100)", "left@(15, 26)"]
+    assert client.events == ["displace@(100, -100)", "left@(15, 26):None"]
+
+
+def test_step_runner_passes_click_settle_ms(tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    target = TemplateTarget(
+        name="target",
+        image_path=tmp_path / "target.png",
+        options=FindOptions(threshold=0.95, timeout_s=0),
+    )
+    located = LocatedImage(
+        target=target,
+        source=SourceFrame(image=np.zeros((20, 20, 3), dtype=np.uint8), origin=(10, 20)),
+        match=ImageMatch(found=True, confidence=0.99, bbox=(1, 2, 3, 4), center=(5, 6), scale=1.0),
+        search_rect=(0, 0, 20, 20),
+    )
+
+    class _ClickAutomation:
+        def __init__(self) -> None:
+            self.settle_ms: int | None = None
+
+        def click(
+            self,
+            _target: TemplateTarget,
+            button: str = "left",
+            settle_ms: int | None = None,
+        ) -> LocatedImage:
+            self.settle_ms = settle_ms
+            return located
+
+        def save_preview(self, _located: LocatedImage, path: Path) -> Path:
+            return path
+
+    client = _ClickAutomation()
+    runner = StepRunner(
+        client,
+        [
+            AutomationStep(
+                id="click_target",
+                target=target,
+                action=STEP_CLICK,
+                click_settle_ms=350,
+            )
+        ],
+        debug_dir=tmp_path / "debug",
+        on_log=lambda _message: None,
+    )
+
+    result = runner.run_step("click_target", save_preview=False)
+
+    assert result.ok
+    assert client.settle_ms == 350
 
 
 def test_step_runner_full_run_executes_later_click_step(tmp_path: Path) -> None:

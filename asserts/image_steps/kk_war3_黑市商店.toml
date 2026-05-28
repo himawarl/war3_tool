@@ -1,0 +1,266 @@
+[flow]
+name = "黑市商店"
+pname = "War3.exe"
+window_role = "main"
+default_delay_ms = 100
+
+[params]
+open_shop = true
+item_k = true
+item_pz = false
+item_nd = true
+item_xy = true
+item_yqh = true
+item_gz = false
+
+[steps.black_shop]
+desc = "点击黑市商店"
+template = "war3_黑市商店.png"
+region = "2.24%,7.88%,15.66%,26.18%"
+loop_count = 10
+match_mode = "color"
+
+[steps.confirm_buy]
+desc = "确定购买"
+template = "war3_黑市购买确定.png"
+region = "41.64%,36.61%,16.32%,13.94%"
+loop_count = 5
+match_mode = "color"
+
+[steps.key_item]
+desc = "古典钥匙"
+template = "war3_古典钥匙.png"
+region = "30.86%,25.09%,29.01%,37.70%"
+loop_count = 5
+match_mode = "color"
+
+[steps.lab_ticket]
+desc = "实验室凭证"
+template = "war3_实验室凭证.png"
+region = "30.86%,25.09%,29.01%,37.70%"
+loop_count = 10
+match_mode = "color"
+
+[steps.gacha_ticket]
+desc = "扭蛋券"
+template = "war3_扭蛋券.png"
+region = "30.86%,25.09%,29.01%,37.70%"
+loop_count = 5
+match_mode = "color"
+
+[steps.wish_ticket]
+desc = "许愿凭证"
+template = "war3_许愿凭证.png"
+region = "30.79%,22.67%,29.93%,40.24%"
+loop_count = 5
+match_mode = "color"
+
+[steps.shop_jar]
+desc = "商店罐子"
+template = "war3_商店罐子.png"
+region = "30.79%,22.67%,29.93%,40.24%"
+loop_count = 5
+match_mode = "color"
+
+[steps.invitation_1]
+desc = "异界邀请函"
+template = "war3_异界邀请函.png"
+region = "30.86%,25.09%,29.01%,37.70%"
+loop_count = 5
+match_mode = "color"
+
+[steps.invitation_3]
+desc = "异界邀请函 3 张"
+template = "war3_异界邀请函3张.png"
+region = "30.86%,25.09%,29.01%,37.70%"
+threshold = 0.9
+loop_count = 5
+match_mode = "color"
+
+[steps.close_shop]
+desc = "关闭黑市"
+template = "war3_关闭黑市.png"
+region = "56.05%,12.97%,16.51%,22.91%"
+loop_count = 5
+match_mode = "color"
+
+[[actions]]
+desc = "未开启黑市流程，直接结束"
+type = "stop"
+when = "open_shop == false"
+
+[[actions]]
+desc = "清空本次购买位置记忆"
+type = "clear_exclusions"
+
+[[actions]]
+desc = "打开黑市商店"
+type = "click_step"
+step = "black_shop"
+delay_ms = 800
+
+[[actions]]
+id = "buy_keys"
+desc = "购买所有古典钥匙"
+type = "click_step"
+step = "key_item"
+when = "item_k"
+on_failure = "goto:buy_lab_tickets"
+remember_match_as = "key_item"
+delay_ms = 200
+
+[[actions]]
+desc = "确认购买古典钥匙"
+type = "click_step"
+step = "confirm_buy"
+when = "item_k"
+delay_ms = 300
+
+[[actions]]
+type = "goto"
+target = "buy_keys"
+when = "item_k"
+
+[[actions]]
+id = "buy_lab_tickets"
+desc = "购买所有实验室凭证"
+type = "click_step"
+step = "lab_ticket"
+when = "item_pz"
+on_failure = "goto:buy_gacha_tickets"
+remember_match_as = "lab_ticket"
+delay_ms = 200
+
+[[actions]]
+desc = "确认购买实验室凭证"
+type = "click_step"
+step = "confirm_buy"
+when = "item_pz"
+delay_ms = 300
+
+[[actions]]
+type = "goto"
+target = "buy_lab_tickets"
+when = "item_pz"
+
+[[actions]]
+id = "buy_gacha_tickets"
+desc = "购买所有扭蛋券"
+type = "click_step"
+step = "gacha_ticket"
+when = "item_nd"
+on_failure = "goto:buy_wish_tickets"
+remember_match_as = "gacha_ticket"
+delay_ms = 200
+
+[[actions]]
+desc = "确认购买扭蛋券"
+type = "click_step"
+step = "confirm_buy"
+when = "item_nd"
+delay_ms = 300
+
+[[actions]]
+type = "goto"
+target = "buy_gacha_tickets"
+when = "item_nd"
+
+[[actions]]
+id = "buy_wish_tickets"
+desc = "购买所有许愿凭证"
+type = "click_step"
+step = "wish_ticket"
+when = "item_xy"
+on_failure = "goto:buy_shop_jars"
+remember_match_as = "wish_ticket"
+delay_ms = 200
+
+[[actions]]
+desc = "确认购买许愿凭证"
+type = "click_step"
+step = "confirm_buy"
+when = "item_xy"
+delay_ms = 300
+
+[[actions]]
+type = "goto"
+target = "buy_wish_tickets"
+when = "item_xy"
+
+[[actions]]
+id = "buy_shop_jars"
+desc = "购买所有商店罐子"
+type = "click_step"
+step = "shop_jar"
+when = "item_gz"
+on_failure = "goto:buy_invitation"
+remember_match_as = "shop_jar"
+delay_ms = 200
+
+[[actions]]
+desc = "确认购买商店罐子"
+type = "click_step"
+step = "confirm_buy"
+when = "item_gz"
+delay_ms = 300
+
+[[actions]]
+type = "goto"
+target = "buy_shop_jars"
+when = "item_gz"
+
+[[actions]]
+id = "buy_invitation"
+desc = "购买所有异界邀请函"
+type = "click_step"
+step = "invitation_1"
+when = "item_yqh"
+on_failure = "goto:buy_invitation_3"
+remember_match_as = "invitation_1"
+delay_ms = 200
+
+[[actions]]
+desc = "确认购买异界邀请函"
+type = "click_step"
+step = "confirm_buy"
+when = "item_yqh"
+delay_ms = 300
+
+[[actions]]
+type = "goto"
+target = "buy_invitation"
+when = "item_yqh"
+
+[[actions]]
+id = "buy_invitation_3"
+desc = "购买所有异界邀请函 3 张"
+type = "click_step"
+step = "invitation_3"
+when = "item_yqh"
+on_failure = "goto:done"
+remember_match_as = "invitation_3"
+delay_ms = 200
+
+[[actions]]
+desc = "确认购买异界邀请函 3 张"
+type = "click_step"
+step = "confirm_buy"
+when = "item_yqh"
+delay_ms = 300
+
+[[actions]]
+type = "goto"
+target = "buy_invitation_3"
+when = "item_yqh"
+
+[[actions]]
+id = "done"
+desc = "购买完成后关闭黑市"
+type = "click_step"
+step = "close_shop"
+on_failure = "next"
+delay_ms = 300
+
+[[actions]]
+desc = "黑市流程结束"
+type = "stop"

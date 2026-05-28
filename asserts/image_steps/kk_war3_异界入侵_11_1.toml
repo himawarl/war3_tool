@@ -1,0 +1,66 @@
+[flow]
+name = "异界入侵"
+default_delay_ms = 100
+
+#图片点击步骤
+[steps.wanjie_srs]
+template = "war3_万界_10_2_2.png"
+region = "20.26%,48.00%,20.79%,31.15%"
+loop_count = 5
+
+[steps.invasion_claim]
+desc = "领取入侵装备"
+template = "war3_入侵装备领取.png"
+region = "38.62%,35.15%,22.30%,28.24%"
+loop_count = 30
+
+# 参数
+[params]
+cg_yj = true
+yj_times = 10
+
+
+[[actions]]
+type = "key"
+key = "C"
+delay_ms = 4000
+repeat=15
+
+[[actions]]
+desc="挑战万界收容所"
+type = "loop"
+times = 3
+run = "challenge_wjsrs"
+delay_ms = 1000
+
+
+[[groups.challenge_wjsrs]]
+type = "key"
+key = "V"
+delay_ms = 400
+
+[[groups.challenge_wjsrs]]
+type = "click_step"
+step = "wanjie_srs"
+delay_ms = 190000
+
+
+[[actions]]
+desc="挑战异界入侵"
+type = "loop"
+when = "cg_yj"
+times ="{yj_times}"
+run = "challenge_yijie"
+delay_ms = 1000
+
+[[groups.challenge_yijie]]
+type = "key"
+key = "B"
+delay_ms = 60000
+repeat=1
+
+[[groups.challenge_yijie]]
+desc="确定按钮"
+type = "click_step"
+step = "invasion_claim"
+delay_ms = 600

@@ -23,6 +23,7 @@ class AutomationStep:
     target: TemplateTarget
     action: StepAction = STEP_FIND
     button: str = "left"
+    click_settle_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,7 +160,11 @@ class StepRunner:
         if action not in STEP_ACTIONS:
             raise ValueError(f"Unsupported step action: {step.action}")
         if action == STEP_CLICK:
-            return self.automation.click(step.target, button=step.button)
+            return self.automation.click(
+                step.target,
+                button=step.button,
+                settle_ms=step.click_settle_ms,
+            )
         if action == STEP_MOVE:
             return self.automation.move_to(step.target)
         return self.automation.wait(step.target)
@@ -178,6 +183,7 @@ def step_from_toml(
     action: StepAction = STEP_FIND,
     step_id: str | None = None,
     button: str = "left",
+    click_settle_ms: int | None = None,
 ) -> AutomationStep:
     from war3_tool.automation.vision import template_target_from_step
 
@@ -192,6 +198,7 @@ def step_from_toml(
         target=target,
         action=action,
         button=button,
+        click_settle_ms=click_settle_ms,
     )
 
 

@@ -23,11 +23,13 @@ from scripts.image_step_runner import (
     _load_flow as load_action_flow,
 )  # noqa: E402
 from scripts.image_step_runner import (
+    _FlowRuntime,
     _current_window_matches,
     _int_or_default,
     _parse_param_overrides,
     _resolve_hwnd,
     _run_flow_actions,
+    _flow_rules,
     _window_size_filters_from_mapping,
 )  # noqa: E402
 from war3_tool.automation import ImageAutomation, StepRunner  # noqa: E402
@@ -142,6 +144,8 @@ def main() -> None:
     )
     print(f"[chain] room ready via branch={branch}")
 
+    runtime = _FlowRuntime()
+
     print("[chain] start game")
     automation = _run_action_flow(
         automation,
@@ -150,6 +154,7 @@ def main() -> None:
         debug_dir=Path(args.game_debug_dir),
         param_overrides=_parse_param_overrides(args.param),
         initial_window_context={},
+        runtime=runtime,
     )
 
     print("[chain] modify attributes")
@@ -160,6 +165,7 @@ def main() -> None:
         debug_dir=Path(args.game_debug_dir) / "attributes",
         param_overrides={},
         initial_window_context={"pname": "War3.exe", "window_role": "current"},
+        runtime=runtime,
     )
 
     print("[chain] invasion")
@@ -170,6 +176,7 @@ def main() -> None:
         debug_dir=Path(args.game_debug_dir) / "invasion",
         param_overrides=_parse_param_overrides(args.param),
         initial_window_context={"pname": "War3.exe", "window_role": "current"},
+        runtime=runtime,
     )
     print("[chain] done")
 
@@ -182,6 +189,7 @@ def _run_action_flow(
     debug_dir: Path,
     param_overrides: dict[str, str],
     initial_window_context: dict[str, str],
+    runtime: _FlowRuntime | None = None,
 ) -> ImageAutomation:
     steps, actions, groups, default_delay_ms, params, flow_config = load_action_flow(
         flow_path,
@@ -240,7 +248,11 @@ def _run_action_flow(
         groups,
         params,
         default_delay_ms=default_delay_ms,
+        template_dir=template_dir,
+        flow_dir=Path(flow_path).parent,
+        rules=_flow_rules(flow_config),
         window_context=window_context,
+        runtime=runtime,
     )
     return automation
 

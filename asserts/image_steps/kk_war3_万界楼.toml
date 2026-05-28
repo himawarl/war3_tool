@@ -1,0 +1,75 @@
+[flow]
+name = "万界楼"
+pname = "War3.exe"
+window_role = "main"
+default_delay_ms = 100
+
+[params]
+skip_open = true
+wanjie_rounds = 15
+next_floor_delay_ms = 3000
+select_delay_ms = 300
+tie_break = "left"
+enable_star_stone = true
+enable_ss = true
+enable_double_ss = false
+enable_sss = false
+
+[steps.next_floor]
+desc = "万界楼下一层"
+template = "war3_万界楼_下一层.png"
+region = "41.22%,50.99%,13.70%,24.27%"
+loop_count = 10
+match_mode = "color"
+
+[[rules]]
+id = "star_stone"
+desc = "星石"
+priority = 10
+enabled = "{enable_star_stone}"
+template = "war3_星石.png"
+threshold = 0.85
+loop_count = 5
+match_mode = "color"
+
+[[rules]]
+id = "ss"
+desc = "SS"
+priority = 20
+enabled = "{enable_ss}"
+template = "war3_SS万界楼_2.png"
+threshold = 0.85
+loop_count = 5
+match_mode = "color"
+
+[[rules]]
+id = "double_ss"
+desc = "双字 SS"
+priority = 30
+enabled = "{enable_double_ss}"
+requires = ["ss"]
+template = "war3_双字ss.png"
+threshold = 0.85
+loop_count = 5
+match_mode = "color"
+
+[[rules]]
+id = "sss"
+desc = "SSS 词条"
+priority = 40
+enabled = "{enable_sss}"
+template = "war3_sss词条.png"
+threshold = 0.85
+loop_count = 5
+match_mode = "color"
+
+[[actions]]
+desc = "按规则选择万界楼装备"
+type = "wanjie_equipment_select"
+rounds = "{wanjie_rounds}"
+left_region = "31.05%,13.33%,18.09%,48.36%"
+right_region = "50.79%,13.70%,18.68%,48.36%"
+next_step = "next_floor"
+next_delay_ms = "{next_floor_delay_ms}"
+select_delay_ms = "{select_delay_ms}"
+tie_break = "{tie_break}"

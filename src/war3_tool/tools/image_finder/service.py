@@ -20,6 +20,9 @@ DEFAULT_STEP_INTERVAL_MS = 100
 DEFAULT_STEP_MIN_SCALE = 0.75
 DEFAULT_STEP_MAX_SCALE = 1.35
 DEFAULT_STEP_SCALE_STEP = 0.03
+DEFAULT_STEP_MATCH_MODE = "gray"
+MATCH_MODE_GRAY = "gray"
+MATCH_MODE_COLOR = "color"
 _INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _DEFAULT_TEMPLATE_PREFIX = "template"
 
@@ -72,6 +75,7 @@ class ImageFindStepConfig:
     min_scale: float = DEFAULT_STEP_MIN_SCALE
     max_scale: float = DEFAULT_STEP_MAX_SCALE
     scale_step: float = DEFAULT_STEP_SCALE_STEP
+    match_mode: str = DEFAULT_STEP_MATCH_MODE
 
 
 def read_image(path: str | Path) -> np.ndarray:
@@ -179,6 +183,7 @@ def load_image_find_step(path: str | Path) -> ImageFindStepConfig:
         min_scale=float(data.get("min_scale", DEFAULT_STEP_MIN_SCALE)),
         max_scale=float(data.get("max_scale", DEFAULT_STEP_MAX_SCALE)),
         scale_step=float(data.get("scale_step", DEFAULT_STEP_SCALE_STEP)),
+        match_mode=normalize_match_mode(str(data.get("match_mode", DEFAULT_STEP_MATCH_MODE))),
     )
 
 
@@ -198,6 +203,9 @@ def image_find_step_to_toml(config: ImageFindStepConfig) -> str:
         lines.append(f"max_scale = {_format_float(config.max_scale)}")
     if not _float_equal(config.scale_step, DEFAULT_STEP_SCALE_STEP):
         lines.append(f"scale_step = {_format_float(config.scale_step)}")
+    match_mode = normalize_match_mode(config.match_mode)
+    if match_mode != DEFAULT_STEP_MATCH_MODE:
+        lines.append(f'match_mode = "{match_mode}"')
     return "\n".join(lines) + "\n"
 
 
@@ -412,23 +420,25 @@ def find_template(
     min_scale: float = 1.0,
     max_scale: float = 1.0,
     scale_step: float = 0.05,
+    match_mode: str = DEFAULT_STEP_MATCH_MODE,
 ) -> ImageMatch:
-    gray_source = cv2.cvtColor(source, cv2.COLOR_BGR2GRAY)
+    mode = normalize_match_mode(match_mode)
+    source_image = _match_image(source, mode)
     best = ImageMatch(False, -1.0, None, None, 1.0)
     scale = min_scale
     while scale <= max_scale + 1e-9:
         scaled_template = _resize_template(template, scale)
         if (
-            scaled_template.shape[0] > gray_source.shape[0]
-            or scaled_template.shape[1] > gray_source.shape[1]
+            scaled_template.shape[0] > source_image.shape[0]
+            or scaled_template.shape[1] > source_image.shape[1]
         ):
             scale += scale_step
             continue
-        gray_template = cv2.cvtColor(scaled_template, cv2.COLOR_BGR2GRAY)
-        result = cv2.matchTemplate(gray_source, gray_template, cv2.TM_CCOEFF_NORMED)
+        template_image = _match_image(scaled_template, mode)
+        result = cv2.matchTemplate(source_image, template_image, cv2.TM_CCOEFF_NORMED)
         _min_value, max_value, _min_location, max_location = cv2.minMaxLoc(result)
         if max_value > best.confidence:
-            height, width = gray_template.shape[:2]
+            height, width = template_image.shape[:2]
             x, y = max_location
             best = ImageMatch(
                 found=max_value >= threshold,
@@ -439,6 +449,28 @@ def find_template(
             )
         scale += scale_step
     return best
+
+
+def normalize_match_mode(value: str) -> str:
+    normalized = value.strip().lower()
+    aliases = {
+        "": MATCH_MODE_GRAY,
+        "gray": MATCH_MODE_GRAY,
+        "grey": MATCH_MODE_GRAY,
+        "grayscale": MATCH_MODE_GRAY,
+        "template": MATCH_MODE_GRAY,
+        "color": MATCH_MODE_COLOR,
+        "colour": MATCH_MODE_COLOR,
+        "bgr": MATCH_MODE_COLOR,
+        "rgb": MATCH_MODE_COLOR,
+    }
+    return aliases.get(normalized, MATCH_MODE_GRAY)
+
+
+def _match_image(image: np.ndarray, match_mode: str) -> np.ndarray:
+    if normalize_match_mode(match_mode) == MATCH_MODE_COLOR:
+        return image
+    return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
 
 
 def offset_match(match: ImageMatch, offset: tuple[int, int]) -> ImageMatch:
