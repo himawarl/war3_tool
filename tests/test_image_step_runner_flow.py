@@ -8,6 +8,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+import scripts.image_step_runner as image_step_runner  # noqa: E402
 from scripts.image_step_runner import _FlowRuntime, _run_flow_actions  # noqa: E402
 from war3_tool.automation import ImageAutomation, SourceFrame  # noqa: E402
 
@@ -79,6 +80,118 @@ def test_time_anchor_waits_only_when_flow_reaches_anchor(tmp_path: Path) -> None
 
     assert automation.events == ["key:a", "key:b"]
     assert time.monotonic() - started_at >= 0.15
+
+
+def test_process_exists_action_can_jump(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    automation = _FakeAutomation()
+    monkeypatch.setattr(
+        image_step_runner,
+        "_process_exists_by_name",
+        lambda name: name == "War3.exe",
+    )
+
+    _run_flow_actions(
+        automation,
+        _FakeRunner(),
+        {},
+        [
+            {
+                "type": "if_process_exists",
+                "pname": "War3.exe",
+                "on_exists": "quit",
+            },
+            {
+                "type": "key",
+                "key": "a",
+            },
+            {
+                "id": "quit",
+                "type": "key",
+                "key": "b",
+            },
+        ],
+        {},
+        {},
+        default_delay_ms=0,
+        template_dir=tmp_path,
+        flow_dir=tmp_path,
+    )
+
+    assert automation.events == ["key:b"]
+
+
+def test_kill_process_action_uses_process_name(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    automation = _FakeAutomation()
+    killed: list[str] = []
+    monkeypatch.setattr(
+        image_step_runner,
+        "_kill_process_by_name",
+        lambda name: killed.append(name) or True,
+    )
+
+    _run_flow_actions(
+        automation,
+        _FakeRunner(),
+        {},
+        [
+            {
+                "type": "kill_process",
+                "pname": "War3.exe",
+            },
+        ],
+        {},
+        {},
+        default_delay_ms=0,
+        template_dir=tmp_path,
+        flow_dir=tmp_path,
+    )
+
+    assert killed == ["War3.exe"]
+
+
+def test_process_missing_can_stop_without_refreshing_window(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    automation = _FakeAutomation()
+    monkeypatch.setattr(image_step_runner, "_process_exists_by_name", lambda name: False)
+
+    def fail_if_called(*args, **kwargs) -> None:
+        raise AssertionError("stop should not require a live target window")
+
+    monkeypatch.setattr(image_step_runner, "_ensure_current_window", fail_if_called)
+
+    _run_flow_actions(
+        automation,
+        _FakeRunner(),
+        {},
+        [
+            {
+                "type": "if_process_exists",
+                "pname": "War3.exe",
+                "on_missing": "done",
+            },
+            {
+                "type": "key",
+                "key": "a",
+            },
+            {
+                "id": "done",
+                "type": "stop",
+            },
+        ],
+        {},
+        {},
+        default_delay_ms=0,
+        template_dir=tmp_path,
+        flow_dir=tmp_path,
+        window_context={"pname": "War3.exe", "window_role": "main"},
+    )
+
+    assert automation.events == []
 
 
 def test_wanjie_equipment_select_uses_rule_priority(tmp_path: Path) -> None:

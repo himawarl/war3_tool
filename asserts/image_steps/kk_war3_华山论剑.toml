@@ -1,0 +1,116 @@
+[flow]
+name = "华山论剑"
+pname = "War3.exe"
+window_role = "main"
+default_delay_ms = 100
+
+[params]
+skip_open = false
+after_npc2_delay_ms = 5000
+huashan_wait_ms = 30000
+
+[steps.save_npc2]
+desc = "点击存档 NPC2"
+template = "war3_存档NPC2_2.png"
+region = "33.09%,37.94%,8.49%,12.00%"
+loop_count = 20
+
+[steps.save_huashan]
+desc = "点击存档2华山论剑"
+template = "war3_存档2华山论剑.png"
+region = "71.91%,76.24%,19.74%,23.76%"
+loop_count = 20
+
+[steps.clear_confirm]
+desc = "点击华山论剑成功确定"
+template = "war3_华山论剑_成功确定.png"
+region = "40.46%,43.39%,19.74%,22.18%"
+loop_count = 10
+match_mode = "color"
+
+[[actions]]
+desc = "打开存档菜单"
+type = "loop"
+run = "open_save_menu"
+when = "skip_open == false"
+
+[[actions]]
+id = "select_save_npc2"
+desc = "选择存档 NPC2"
+type = "click_step"
+step = "save_npc2"
+on_failure = "goto:recover_save_npc2"
+delay_ms = 300
+
+[[actions]]
+desc = "NPC2 按 Q"
+type = "keys"
+keys = ["Q"]
+interval_ms = 200
+delay_ms = "{after_npc2_delay_ms}"
+
+[[actions]]
+desc = "点击华山论剑"
+type = "click_step"
+step = "save_huashan"
+delay_ms = 300
+
+[[actions]]
+desc = "进入华山论剑后按 F1，等待完成"
+type = "key"
+key = "F1"
+delay_ms = "{huashan_wait_ms}"
+
+[[actions]]
+desc = "点击确定"
+type = "click_step"
+step = "clear_confirm"
+
+[[actions]]
+desc = "华山论剑流程结束"
+type = "stop"
+
+[[actions]]
+id = "recover_save_npc2"
+desc = "恢复存档 NPC2 识别后重试"
+type = "loop"
+run = "recover_save_npc_menu"
+
+[[actions]]
+type = "goto"
+target = "select_save_npc2"
+
+[[groups.open_save_menu]]
+type = "key"
+key = "F2"
+delay_ms = 1000
+
+[[groups.open_save_menu]]
+type = "key"
+key = "F1"
+delay_ms = 300
+
+[[groups.open_save_menu]]
+type = "key"
+key = "D"
+delay_ms = 300
+
+[[groups.recover_save_npc_menu]]
+type = "key"
+key = "F2"
+delay_ms = 1000
+
+[[groups.recover_save_npc_menu]]
+type = "key"
+key = "F1"
+delay_ms = 80
+
+[[groups.recover_save_npc_menu]]
+type = "key"
+key = "F1"
+delay_ms = 300
+
+[[groups.recover_save_npc_menu]]
+type = "key"
+key = "D"
+delay_ms = 300

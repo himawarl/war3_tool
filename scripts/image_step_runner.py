@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -896,6 +897,29 @@ def _run_flow_action_once(
     window_context: dict[str, str],
     runtime: _FlowRuntime,
 ) -> dict[str, str] | None:
+    if action_type in {"if_process_exists", "process_exists"}:
+        process_name = str(action.get("pname") or action.get("process") or "").strip()
+        if not process_name:
+            raise ValueError(f"Missing pname for process check action {action_index}")
+        exists = _process_exists_by_name(process_name)
+        print(f"[flow] {label}: process {process_name} exists={exists}")
+        target = str(
+            action.get("on_exists" if exists else "on_missing")
+            or action.get("if_exists" if exists else "if_missing")
+            or ""
+        ).strip()
+        if target:
+            return {"goto": target}
+        return None
+
+    if action_type in {"kill_process", "terminate_process"}:
+        process_name = str(action.get("pname") or action.get("process") or "").strip()
+        if not process_name:
+            raise ValueError(f"Missing pname for kill process action {action_index}")
+        killed = _kill_process_by_name(process_name)
+        print(f"[flow] {label}: kill process {process_name} ok={killed}")
+        return None
+
     if action_type in SCHEDULE_ACTION_TYPES:
         delay_ms = _scheduled_delay_ms(action, default_delay_ms)
         scheduled_action = _scheduled_payload(action)
@@ -949,6 +973,20 @@ def _run_flow_action_once(
             missing_policy = str(action.get("on_missing") or action.get("missing") or "continue")
             if missing_policy.strip().lower() in {"stop", "error", "fail"}:
                 raise RuntimeError(f"Time anchor is missing: {anchor_name}")
+        return None
+
+    if action_type == "goto":
+        target = str(action.get("target") or action.get("to") or action.get("goto") or "").strip()
+        if not target:
+            raise ValueError(f"Missing target for goto action {action_index}")
+        return {"goto": target}
+
+    if action_type in {"stop", "end"}:
+        print(f"[flow] {label}: stop")
+        return {"stop": "1"}
+
+    if action_type == "delay":
+        print(f"[flow] {label}: delay {_action_delay_ms(action, default_delay_ms)} ms")
         return None
 
     explicit_pname = str(action.get("pname") or "").strip()
@@ -1183,20 +1221,10 @@ def _run_flow_action_once(
         _clear_window_size_filters(window_context)
         window_context.update({key: str(value) for key, value in size_filters.items()})
         print(f"[flow] {label}: switched window 0x{hwnd:X} role={window_role}")
-    elif action_type == "delay":
-        print(f"[flow] {label}: delay {_action_delay_ms(action, default_delay_ms)} ms")
     elif action_type in {"clear_exclusions", "clear_match_exclusions"}:
         key = str(action.get("key") or action.get("name") or "").strip()
         automation.clear_match_exclusions(key or None)
         print(f"[flow] {label}: clear exclusions {key or '*'}")
-    elif action_type == "goto":
-        target = str(action.get("target") or action.get("to") or action.get("goto") or "").strip()
-        if not target:
-            raise ValueError(f"Missing target for goto action {action_index}")
-        return {"goto": target}
-    elif action_type in {"stop", "end"}:
-        print(f"[flow] {label}: stop")
-        return {"stop": "1"}
     else:
         key = str(action.get("key") or action.get("value") or "").strip()
         if not key:
@@ -1243,6 +1271,51 @@ def _ensure_current_window(
     automation.activate()
     role = _normalize_window_role(window_role)
     print(f"[target] refreshed 0x{hwnd:X} for {process_name} role={role}")
+
+
+def _process_exists_by_name(process_name: str) -> bool:
+    name = process_name.strip()
+    if not name:
+        return False
+    normalized = name.lower()
+    normalized_stem = normalized.removesuffix(".exe")
+    if sys.platform == "win32":
+        try:
+            completed = subprocess.run(
+                ["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                timeout=5,
+            )
+            output = (completed.stdout or "").lower()
+            return normalized in output or f"{normalized_stem}.exe" in output
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return any(_process_matches(window, name) for window in list_windows())
+
+
+def _kill_process_by_name(process_name: str) -> bool:
+    name = process_name.strip()
+    if not name:
+        return False
+    if sys.platform != "win32":
+        return False
+    try:
+        completed = subprocess.run(
+            ["taskkill", "/IM", name, "/F", "/T"],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return completed.returncode == 0 or not _process_exists_by_name(name)
 
 
 def _current_window_matches(

@@ -1,0 +1,104 @@
+[flow]
+name = "游戏结束"
+pname = "War3.exe"
+window_role = "main"
+default_delay_ms = 100
+
+[steps.return_platform]
+desc = "游戏结束返回平台"
+template = "war3_游戏结束_返回平台.png"
+region = "38.42%,4.00%,21.64%,18.42%"
+loop_count = 10
+match_mode = "color"
+
+[steps.cancel_reconnect]
+desc = "取消重连"
+template = "war3_取消重连.png"
+region = "28.27%,26.25%,41.92%,35.42%"
+loop_count = 10
+match_mode = "color"
+
+[steps.close_red_packet]
+desc = "关闭红包"
+template = "war3_关闭红包.png"
+region = "46.78%,20.21%,15.15%,24.62%"
+loop_count = 10
+match_mode = "color"
+
+[[actions]]
+desc = "退出游戏菜单"
+type = "combo"
+keys = ["alt", "Q"]
+delay_ms = 2000
+
+[[actions]]
+desc = "确认退出"
+type = "key"
+key = "Q"
+delay_ms = 5000
+
+[[actions]]
+desc = "返回平台"
+type = "key"
+key = "O"
+delay_ms = 5000
+
+[[actions]]
+desc = "检查 War3 是否仍在运行"
+type = "if_process_exists"
+pname = "War3.exe"
+on_exists = "return_to_platform"
+on_missing = "cleanup_platform_popups"
+
+[[actions]]
+id = "return_to_platform"
+desc = "点击返回平台"
+type = "click_step"
+step = "return_platform"
+on_failure = "next"
+delay_ms = 5000
+
+[[actions]]
+desc = "再次检查 War3 是否仍在运行"
+type = "if_process_exists"
+pname = "War3.exe"
+on_exists = "force_close_war3"
+on_missing = "cleanup_platform_popups"
+
+[[actions]]
+id = "force_close_war3"
+desc = "强制关闭 War3"
+type = "kill_process"
+pname = "War3.exe"
+delay_ms = 1000
+
+[[actions]]
+id = "cleanup_platform_popups"
+desc = "切回平台检查结束提示"
+type = "switch_window"
+pname = "Platform.exe"
+window_role = "current"
+window_timeout_ms = 5000
+
+[[actions]]
+desc = "如果出现取消重连就点击"
+type = "click_step"
+step = "cancel_reconnect"
+pname = "Platform.exe"
+window_role = "current"
+on_failure = "next"
+delay_ms = 500
+
+[[actions]]
+desc = "如果出现红包就关闭"
+type = "click_step"
+step = "close_red_packet"
+pname = "Platform.exe"
+window_role = "current"
+on_failure = "next"
+delay_ms = 500
+
+[[actions]]
+id = "done"
+desc = "游戏结束流程完成"
+type = "stop"

@@ -5,7 +5,7 @@ window_role = "main"
 default_delay_ms = 100
 
 [params]
-lab_time = 10
+lab_time = 30
 discard_all = false
 choose_gold = true
 replace_gold = false
@@ -18,9 +18,10 @@ loop_count = 10
 
 [steps.save_npc1]
 desc = "点击存档 NPC1"
-template = "war3_存档NPC1_12_4.png"
-region = "33.03%,24.61%,11.64%,13.45%"
-loop_count = 35
+template = "war3_存档NPC1.png"
+region = "32.83%,26.30%,10.00%,11.88%"
+loop_count = 60
+match_mode = "color"
 
 [steps.save_lab]
 desc = "点击存档实验室"
@@ -76,9 +77,11 @@ type = "loop"
 run = "open_save_menu"
 
 [[actions]]
+id = "select_save_npc1_initial"
 desc = "选择存档 NPC1"
 type = "click_step"
 step = "save_npc1"
+on_failure = "goto:recover_save_npc1_initial"
 delay_ms = 300
 
 [[actions]]
@@ -92,9 +95,15 @@ type = "delay"
 delay_ms = 10000
 
 [[actions]]
-desc = "点击存档实验室，等待 lab_time 秒后按 F2"
+desc = "点击存档实验室"
 type = "click_step"
 step = "save_lab"
+delay_ms = 300
+
+[[actions]]
+desc = "进入实验室后按 F1，等待 lab_time 秒后回程"
+type = "key"
+key = "F1"
 delay_s = "{lab_time}"
 
 [[actions]]
@@ -103,9 +112,11 @@ type = "loop"
 run = "open_save_menu"
 
 [[actions]]
+id = "select_save_npc1_tarot"
 desc = "再次选择存档 NPC1"
 type = "click_step"
 step = "save_npc1"
+on_failure = "goto:recover_save_npc1_tarot"
 delay_ms = 300
 
 [[actions]]
@@ -113,6 +124,12 @@ desc = "点击存档塔罗会"
 type = "click_step"
 step = "save_tarot"
 delay_ms = 1000
+
+[[actions]]
+desc = "进入塔罗会后按 F1"
+type = "key"
+key = "F1"
+delay_ms = 300
 
 [[actions]]
 desc = "进入塔罗会"
@@ -132,15 +149,23 @@ type = "loop"
 run = "open_save_menu"
 
 [[actions]]
+id = "select_save_npc1_wanjie"
 desc = "再次选择存档 NPC1"
 type = "click_step"
 step = "save_npc1"
+on_failure = "goto:recover_save_npc1_wanjie"
 delay_ms = 300
 
 [[actions]]
 desc = "点击存档万界楼"
 type = "click_step"
 step = "save_wanjie"
+delay_ms = 300
+
+[[actions]]
+desc = "进入万界楼后按 F1"
+type = "key"
+key = "F1"
 delay_ms = 300
 
 [[actions]]
@@ -161,33 +186,48 @@ type = "flow"
 flow = "kk_war3_黑市商店.toml"
 
 [[actions]]
-desc = "黑市结束后打开存档菜单"
+desc = "执行华山论剑流程"
+type = "flow"
+flow = "kk_war3_华山论剑.toml"
+
+[[actions]]
+desc = "执行游戏结束流程"
+type = "flow"
+flow = "kk_war3_游戏结束.toml"
+
+[[actions]]
+desc = "存档流程结束"
+type = "stop"
+
+[[actions]]
+id = "recover_save_npc1_initial"
+desc = "恢复存档 NPC1 识别后重试"
 type = "loop"
-run = "open_save_menu"
+run = "recover_save_npc_menu"
 
 [[actions]]
-desc = "选择存档 NPC2"
-type = "click_step"
-step = "save_npc2"
-delay_ms = 300
+type = "goto"
+target = "select_save_npc1_initial"
 
 [[actions]]
-desc = "NPC2 按 Q"
-type = "keys"
-keys = ["Q"]
-interval_ms = 200
-delay_ms = 5000
+id = "recover_save_npc1_tarot"
+desc = "恢复塔罗会前 NPC1 识别后重试"
+type = "loop"
+run = "recover_save_npc_menu"
 
 [[actions]]
-desc = "点击华山论剑"
-type = "click_step"
-step = "save_huashan"
-delay_ms = 30000
+type = "goto"
+target = "select_save_npc1_tarot"
 
 [[actions]]
-desc = "点击确定"
-type = "click_step"
-step = "clear_confirm"
+id = "recover_save_npc1_wanjie"
+desc = "恢复万界楼前 NPC1 识别后重试"
+type = "loop"
+run = "recover_save_npc_menu"
+
+[[actions]]
+type = "goto"
+target = "select_save_npc1_wanjie"
 
 [[groups.open_save_menu]]
 type = "key"
@@ -199,8 +239,27 @@ type = "key"
 key = "F1"
 delay_ms = 300
 
-
 [[groups.open_save_menu]]
+type = "key"
+key = "D"
+delay_ms = 300
+
+[[groups.recover_save_npc_menu]]
+type = "key"
+key = "F2"
+delay_ms = 1000
+
+[[groups.recover_save_npc_menu]]
+type = "key"
+key = "F1"
+delay_ms = 80
+
+[[groups.recover_save_npc_menu]]
+type = "key"
+key = "F1"
+delay_ms = 300
+
+[[groups.recover_save_npc_menu]]
 type = "key"
 key = "D"
 delay_ms = 300
