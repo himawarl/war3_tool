@@ -59,8 +59,15 @@ save = "kk_war3_存档流程.toml"
 
 [params]
 run_count = 10
+difficulty_image = "难度49_4.png"
 cg_yj = true
 lab_time = 30
+
+[param_meta.difficulty_image]
+label = "难度选择图片"
+type = "image"
+exposed = true
+group = "游戏开始"
 
 [param_meta.cg_yj]
 label = "挑战异界入侵"
@@ -127,6 +134,7 @@ description = "识别到金色卡牌后是否直接点击替换。"
 ```text
 label        中文展示名
 type         bool / int / float / string
+             image 表示图片路径参数，值可以是模板图片文件名、相对路径或绝对路径
 exposed      可选，true 表示给外部程序配置；不填或 false 表示内部参数
 group        可选，配置界面分组
 unit         可选，ms / second / minute 等
@@ -135,6 +143,7 @@ options      可选，字符串枚举列表
 ```
 
 外部程序挑选控制参数时，只读取 `exposed = true` 的条目，然后从 `[params]` 里取同名默认值。没有暴露的参数仍然是全局默认值，但不需要展示，也不需要传给执行器。
+`type = "image"` 的参数如果用户没有选择新图片，就不要传该参数，执行器会继续使用 `[params]` 里的默认图片。
 
 示例逻辑：
 

@@ -165,7 +165,7 @@ def load_image_find_step(path: str | Path) -> ImageFindStepConfig:
     if not template:
         raise ValueError(f"Image find step is missing template: {path}")
     return ImageFindStepConfig(
-        template=Path(template).name,
+        template=template,
         region=str(data.get("region") or ""),
         threshold=float(data.get("threshold", DEFAULT_STEP_THRESHOLD)),
         loop_count=_toml_int(

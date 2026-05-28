@@ -246,7 +246,7 @@ def test_windows_virtual_key_supports_function_and_numpad_keys() -> None:
 def test_template_target_from_step_uses_template_dir_and_percent_region(tmp_path: Path) -> None:
     target = template_target_from_step(
         ImageFindStepConfig(
-            template="F:/other/难度49.png",
+            template="difficulty.png",
             region="20%,30%,40%,50%",
             interval_ms=100,
             loop_count=5,
@@ -254,10 +254,20 @@ def test_template_target_from_step_uses_template_dir_and_percent_region(tmp_path
         template_dir=tmp_path,
     )
 
-    assert target.image_path == tmp_path / "难度49.png"
+    assert target.image_path == tmp_path / "difficulty.png"
     assert target.region.to_rect((200, 100)) == (40, 30, 80, 50)
     assert target.options.timeout_s == 0.5
     assert target.options.interval_s == 0.1
+
+
+def test_template_target_from_step_keeps_absolute_template_path(tmp_path: Path) -> None:
+    template_path = tmp_path / "custom" / "difficulty.png"
+    target = template_target_from_step(
+        ImageFindStepConfig(template=str(template_path)),
+        template_dir=tmp_path / "templates",
+    )
+
+    assert target.image_path == template_path
 
 
 def test_step_runner_runs_only_requested_step(tmp_path: Path) -> None:

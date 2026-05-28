@@ -101,9 +101,10 @@ def template_target_from_step(
     template_dir: str | Path,
     name: str | None = None,
 ) -> TemplateTarget:
+    template_path = _resolve_template_path(config.template, template_dir)
     return TemplateTarget(
-        name=name or Path(config.template).stem,
-        image_path=Path(template_dir) / Path(config.template).name,
+        name=name or template_path.stem,
+        image_path=template_path,
         region=_region_from_text(config.region),
         options=FindOptions(
             threshold=config.threshold,
@@ -115,6 +116,20 @@ def template_target_from_step(
             match_mode=config.match_mode,
         ),
     )
+
+
+def _resolve_template_path(template: str | Path, template_dir: str | Path) -> Path:
+    template_path = Path(template)
+    if template_path.is_absolute():
+        return template_path
+    template_dir_path = Path(template_dir)
+    candidate = template_dir_path / template_path
+    if candidate.exists():
+        return candidate
+    cwd_candidate = Path.cwd() / template_path
+    if cwd_candidate.exists():
+        return cwd_candidate
+    return candidate
 
 
 def _fallback_target(target: TemplateTarget) -> TemplateTarget | None:

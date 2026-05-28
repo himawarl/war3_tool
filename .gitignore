@@ -223,3 +223,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+/prompt/discard.md
+/prompt/img_2.png
+/prompt/

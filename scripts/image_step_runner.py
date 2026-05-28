@@ -768,7 +768,7 @@ def _step_config_from_mapping(
         raise ValueError(f"Flow TOML is missing template for [steps.{key}]: {flow_path}")
 
     kwargs = {
-        "template": Path(template).name,
+        "template": template,
         "region": str(data.get("region") or ""),
     }
     aliases = {
@@ -1549,7 +1549,7 @@ def _match_equipment_side(
 
 def _step_config_from_rule(rule: dict, region: str) -> ImageFindStepConfig:
     kwargs = {
-        "template": Path(str(rule["template"])).name,
+        "template": str(rule["template"]),
         "region": region,
     }
     for field, caster in (
