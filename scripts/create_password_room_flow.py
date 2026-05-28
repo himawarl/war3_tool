@@ -6,23 +6,43 @@ import string
 import sys
 import time
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 
 from war3_tool.automation import AutomationStep, ImageAutomation, template_target_from_step
-from war3_tool.tools.image_finder.service import ImageFindStepConfig, ensure_template_image_dir
-
-STEP_DIR = Path("asserts/image_steps")
-DEFAULT_FLOW = STEP_DIR / "kk_创建密码房间.toml"
-STEP_KEYS = (
-    "open_create_room",
-    "direct_password_box",
-    "direct_confirm",
-    "already_in_room_confirm",
-    "room_password_box",
+from war3_tool.tools.image_finder.service import (
+    ImageFindStepConfig,
+    ensure_template_image_dir,
+    runtime_base_dir,
 )
+
 DEFAULT_KEY_DELAY_MS = 50
 BLUE = "\033[94m"
 RESET = "\033[0m"
+
+
+@dataclass(frozen=True, slots=True)
+class RoomFlowSteps:
+    open_step: str
+    direct_probe_step: str
+    direct_input_step: str
+    direct_confirm_step: str
+    existing_probe_step: str
+    existing_confirm_step: str
+    room_input_step: str
+    direct_key_sequence: str
+    room_key_sequence: str
+
+    def step_ids(self) -> set[str]:
+        return {
+            self.open_step,
+            self.direct_probe_step,
+            self.direct_input_step,
+            self.direct_confirm_step,
+            self.existing_probe_step,
+            self.existing_confirm_step,
+            self.room_input_step,
+        }
 
 
 def main() -> None:
@@ -36,8 +56,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--flow",
-        default=str(DEFAULT_FLOW),
-        help="Merged kk_ TOML file containing all image steps.",
+        required=True,
+        help="Room creation TOML file containing all image steps.",
     )
     parser.add_argument("--password", help="Password to type. Random by default.")
     parser.add_argument("--password-length", type=int, default=6)
@@ -48,7 +68,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--debug-dir",
-        default="asserts/debug_previews/create_password_room",
+        default=str(runtime_base_dir() / "asserts" / "debug_previews" / "create_password_room"),
         help="Directory for per-step match previews.",
     )
     parser.add_argument(
@@ -88,22 +108,26 @@ def main() -> None:
 def run_create_password_room(
     automation: ImageAutomation,
     *,
-    flow_path: str | Path = DEFAULT_FLOW,
+    flow_path: str | Path,
     template_dir: str | Path | None = None,
-    debug_dir: str | Path = "asserts/debug_previews/create_password_room",
+    debug_dir: str | Path | None = None,
     password: str,
     branch_timeout: float = 1.2,
     dry_branch: bool = False,
 ) -> str:
     template_dir = Path(template_dir) if template_dir is not None else ensure_template_image_dir()
-    debug_dir = Path(debug_dir)
+    debug_dir = (
+        Path(debug_dir)
+        if debug_dir is not None
+        else runtime_base_dir() / "asserts" / "debug_previews" / "create_password_room"
+    )
 
-    steps, key_sequences = _load_flow(flow_path, template_dir)
-    direct_probe = steps["direct_password_box"]
-    existing_probe = steps["already_in_room_confirm"]
+    steps, key_sequences, flow_steps = _load_flow(flow_path, template_dir)
+    direct_probe = steps[flow_steps.direct_probe_step]
+    existing_probe = steps[flow_steps.existing_probe_step]
 
     print(f"password={password}")
-    _click_step(automation, steps["open_create_room"], debug_dir)
+    _click_step(automation, steps[flow_steps.open_step], debug_dir)
 
     branch = _wait_for_branch(
         automation,
@@ -117,16 +141,16 @@ def run_create_password_room(
         print("branch=2a direct password dialog")
         if dry_branch:
             return "2a"
-        _click_step(automation, steps["direct_password_box"], debug_dir)
+        _click_step(automation, steps[flow_steps.direct_input_step], debug_dir)
         _run_key_sequence(
             automation,
-            "direct_password_input",
-            key_sequences.get("direct_password_input", []),
+            flow_steps.direct_key_sequence,
+            key_sequences.get(flow_steps.direct_key_sequence, []),
             password=password,
             steps=steps,
             debug_dir=debug_dir,
         )
-        _click_step(automation, steps["direct_confirm"], debug_dir)
+        _click_step(automation, steps[flow_steps.direct_confirm_step], debug_dir)
         print("done=2a")
         return "2a"
 
@@ -136,15 +160,15 @@ def run_create_password_room(
             return "2b"
         _click_until_gone(
             automation,
-            steps["already_in_room_confirm"],
+            steps[flow_steps.existing_confirm_step],
             debug_dir,
             timeout=branch_timeout,
         )
-        _click_step(automation, steps["room_password_box"], debug_dir)
+        _click_step(automation, steps[flow_steps.room_input_step], debug_dir)
         _run_key_sequence(
             automation,
-            "room_password_input",
-            key_sequences.get("room_password_input", []),
+            flow_steps.room_key_sequence,
+            key_sequences.get(flow_steps.room_key_sequence, []),
             password=password,
             steps=steps,
             debug_dir=debug_dir,
@@ -152,7 +176,7 @@ def run_create_password_room(
         print("done=2b")
         return "2b"
 
-    raise RuntimeError("Neither 2a password dialog nor 2b existing-room prompt was found.")
+    raise RuntimeError("No configured room branch was found.")
 
 
 def _click_step(automation: ImageAutomation, step, debug_dir: Path) -> None:
@@ -170,15 +194,16 @@ def _click_step(automation: ImageAutomation, step, debug_dir: Path) -> None:
 def _load_flow(
     path: str | Path,
     template_dir: Path,
-) -> tuple[dict[str, AutomationStep], dict[str, list[dict]]]:
+) -> tuple[dict[str, AutomationStep], dict[str, list[dict]], RoomFlowSteps]:
     flow_path = Path(path)
     data = tomllib.loads(flow_path.read_text(encoding="utf-8"))
+    flow_steps = _load_room_flow_steps(data, flow_path)
     raw_steps = data.get("steps")
     if not isinstance(raw_steps, dict):
         raise ValueError(f"Flow TOML is missing [steps]: {flow_path}")
 
     steps: dict[str, AutomationStep] = {}
-    for key in STEP_KEYS:
+    for key in sorted(flow_steps.step_ids()):
         raw_config = raw_steps.get(key)
         if not isinstance(raw_config, dict):
             raise ValueError(f"Flow TOML is missing [steps.{key}]: {flow_path}")
@@ -188,7 +213,31 @@ def _load_flow(
             target=template_target_from_step(config, template_dir=template_dir, name=key),
             action="click",
         )
-    return steps, _load_key_sequences(data)
+    return steps, _load_key_sequences(data), flow_steps
+
+
+def _load_room_flow_steps(data: dict, flow_path: Path) -> RoomFlowSteps:
+    raw_flow = data.get("flow")
+    if not isinstance(raw_flow, dict):
+        raise ValueError(f"Flow TOML is missing [flow]: {flow_path}")
+    return RoomFlowSteps(
+        open_step=_required_flow_text(raw_flow, "open_step", flow_path),
+        direct_probe_step=_required_flow_text(raw_flow, "direct_probe_step", flow_path),
+        direct_input_step=_required_flow_text(raw_flow, "direct_input_step", flow_path),
+        direct_confirm_step=_required_flow_text(raw_flow, "direct_confirm_step", flow_path),
+        existing_probe_step=_required_flow_text(raw_flow, "existing_probe_step", flow_path),
+        existing_confirm_step=_required_flow_text(raw_flow, "existing_confirm_step", flow_path),
+        room_input_step=_required_flow_text(raw_flow, "room_input_step", flow_path),
+        direct_key_sequence=_required_flow_text(raw_flow, "direct_key_sequence", flow_path),
+        room_key_sequence=_required_flow_text(raw_flow, "room_key_sequence", flow_path),
+    )
+
+
+def _required_flow_text(raw_flow: dict, key: str, flow_path: Path) -> str:
+    value = str(raw_flow.get(key) or "").strip()
+    if not value:
+        raise ValueError(f"Flow TOML is missing [flow].{key}: {flow_path}")
+    return value
 
 
 def _step_config_from_mapping(
@@ -201,7 +250,7 @@ def _step_config_from_mapping(
         raise ValueError(f"Flow TOML is missing template for [steps.{key}]: {flow_path}")
 
     kwargs = {
-        "template": Path(template).name,
+        "template": template,
         "region": str(data.get("region") or ""),
     }
     aliases = {

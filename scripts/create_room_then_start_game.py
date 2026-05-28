@@ -15,9 +15,6 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.create_password_room_flow import (
-    DEFAULT_FLOW as DEFAULT_ROOM_FLOW,
-)  # noqa: E402
-from scripts.create_password_room_flow import (
     run_create_password_room,
 )  # noqa: E402
 from scripts.image_step_runner import (
@@ -36,28 +33,16 @@ from scripts.image_step_runner import (
     _window_size_filters_from_mapping,
 )  # noqa: E402
 from war3_tool.automation import (  # noqa: E402
-    AutomationStep,
     ImageAutomation,
     StepRunner,
-    template_target_from_step,
 )
-from war3_tool.tools.image_finder.service import ImageFindStepConfig  # noqa: E402
-from war3_tool.tools.image_finder.service import ensure_template_image_dir  # noqa: E402
+from war3_tool.tools.image_finder.service import (  # noqa: E402
+    ensure_template_image_dir,
+    runtime_base_dir,
+)
 
-DEFAULT_GAME_FLOW = Path("asserts/image_steps/kk_war3_游戏开始.toml")
-DEFAULT_ATTRIBUTE_FLOW = Path("asserts/image_steps/kk_war3_修改属性_10_1.toml")
-DEFAULT_INVASION_FLOW = Path("asserts/image_steps/kk_war3_异界入侵_11_1.toml")
-DEFAULT_SAVE_FLOW = Path("asserts/image_steps/kk_war3_存档流程.toml")
 DEFAULT_RUN_COUNT = 10
 WORKFLOW_FILE_NAME = "workflow.toml"
-DEFAULT_FLOW_PATHS = {
-    "room": DEFAULT_ROOM_FLOW,
-    "game": DEFAULT_GAME_FLOW,
-    "attribute": DEFAULT_ATTRIBUTE_FLOW,
-    "invasion": DEFAULT_INVASION_FLOW,
-    "save": DEFAULT_SAVE_FLOW,
-}
-DEFAULT_FLOW_ORDER = ["game", "attribute", "invasion", "save"]
 
 
 def main() -> None:
@@ -68,7 +53,7 @@ def main() -> None:
     parser.add_argument("--hwnd", help="Target window handle, supports decimal or 0x hex.")
     parser.add_argument(
         "--pname",
-        help="Target process name, for example War3.exe. Used when --hwnd is not provided.",
+        help="Target process name. Used when --hwnd is not provided.",
     )
     parser.add_argument(
         "--background-click",
@@ -85,24 +70,11 @@ def main() -> None:
         help=f"Directory containing {WORKFLOW_FILE_NAME} with flow order and subflow files.",
     )
     parser.add_argument(
-        "--room-flow",
-        help="Room creation TOML flow. Overrides --flow-dir [flows].room.",
-    )
-    parser.add_argument(
-        "--game-flow",
-        help="Game start TOML flow. Overrides --flow-dir [flows].game.",
-    )
-    parser.add_argument(
-        "--attribute-flow",
-        help="Attribute modification TOML flow. Overrides --flow-dir [flows].attribute.",
-    )
-    parser.add_argument(
-        "--invasion-flow",
-        help="Invasion TOML flow. Overrides --flow-dir [flows].invasion.",
-    )
-    parser.add_argument(
-        "--save-flow",
-        help="Save/end-game TOML flow. Overrides --flow-dir [flows].save.",
+        "--flow",
+        action="append",
+        default=[],
+        metavar="ID=PATH",
+        help="Override a workflow [flows] entry. Repeat for multiple flow files.",
     )
     parser.add_argument(
         "--run-count",
@@ -119,12 +91,12 @@ def main() -> None:
     )
     parser.add_argument(
         "--room-debug-dir",
-        default="asserts/debug_previews/create_password_room",
+        default=str(runtime_base_dir() / "asserts" / "debug_previews" / "create_password_room"),
         help="Directory for room creation previews.",
     )
     parser.add_argument(
         "--game-debug-dir",
-        default="asserts/debug_previews/game_start",
+        default=str(runtime_base_dir() / "asserts" / "debug_previews" / "game_start"),
         help="Directory for game start previews.",
     )
     parser.add_argument(
@@ -132,7 +104,7 @@ def main() -> None:
         action="append",
         default=[],
         metavar="NAME=VALUE",
-        help="Override a game-flow parameter. Repeat for multiple parameters.",
+        help="Override a workflow parameter. Repeat for multiple parameters.",
     )
     parser.add_argument(
         "--room-retry-count",
@@ -150,6 +122,9 @@ def main() -> None:
 
     template_dir = Path(args.template_dir)
     workflow = _load_workflow_dir(args.flow_dir)
+    if not workflow:
+        parser.error(f"--flow-dir with {WORKFLOW_FILE_NAME} is required")
+    workflow_control = _workflow_control(workflow)
     flow_paths = _flow_paths_from_args(args, workflow)
     flow_order = _flow_order_from_workflow(workflow)
     param_overrides = {
@@ -157,8 +132,13 @@ def main() -> None:
         **_parse_param_overrides(args.param),
     }
     run_count = _run_count(args.run_count, param_overrides)
-    room_flow_config = _read_flow_config(flow_paths["room"])
-    game_flow_config = _read_flow_config(flow_paths["game"])
+    room_flow_key = _required_workflow_key(workflow_control, "room_flow")
+    ready_flow_key = _required_workflow_key(workflow_control, "ready_flow")
+    ready_step_id = _required_workflow_key(workflow_control, "ready_step")
+    _require_flow_path(flow_paths, room_flow_key)
+    _require_flow_path(flow_paths, ready_flow_key)
+    room_flow_config = _read_flow_config(flow_paths[room_flow_key])
+    ready_flow_config = _read_flow_config(flow_paths[ready_flow_key])
     room_pname = args.pname or room_flow_config.get("pname")
     room_window_role = room_flow_config.get("window_role", "main")
     room_title_contains = room_flow_config.get("title_contains", "")
@@ -188,22 +168,26 @@ def main() -> None:
         password = args.password or _random_password(args.password_length)
         automation = _ensure_room_ready(
             automation,
-            room_flow_path=flow_paths["room"],
-            game_flow_path=flow_paths["game"],
+            room_flow_path=flow_paths[room_flow_key],
+            ready_flow_path=flow_paths[ready_flow_key],
             template_dir=template_dir,
             room_flow_config=room_flow_config,
-            game_flow_config=game_flow_config,
+            ready_flow_config=ready_flow_config,
+            ready_step_id=ready_step_id,
+            param_overrides=param_overrides,
             password=password,
             branch_timeout=args.branch_timeout,
             room_retry_count=args.room_retry_count,
             map_download_wait=args.map_download_wait,
             room_debug_dir=Path(args.room_debug_dir),
             game_debug_dir=Path(args.game_debug_dir),
+            close_process_name=str(workflow_control.get("close_process_before_room") or ""),
+            retry_error_contains=_string_list(workflow_control.get("room_retry_error_contains")),
         )
 
         runtime = _FlowRuntime()
         for flow_key in flow_order:
-            if flow_key == "room":
+            if flow_key == room_flow_key:
                 continue
             if flow_key not in flow_paths:
                 raise KeyError(f"Unknown workflow flow id: {flow_key}")
@@ -213,8 +197,8 @@ def main() -> None:
                 flow_paths[flow_key],
                 template_dir,
                 debug_dir=Path(args.game_debug_dir) / f"round_{round_index}" / flow_key,
-                param_overrides=param_overrides if flow_key != "attribute" else {},
-                initial_window_context=_initial_window_context(flow_key),
+                param_overrides=param_overrides,
+                initial_window_context={},
                 runtime=runtime,
             )
         print(f"[chain] round {round_index}/{run_count} done")
@@ -225,23 +209,29 @@ def _ensure_room_ready(
     automation: ImageAutomation,
     *,
     room_flow_path: Path,
-    game_flow_path: Path,
+    ready_flow_path: Path,
     template_dir: Path,
     room_flow_config: dict[str, str],
-    game_flow_config: dict[str, str],
+    ready_flow_config: dict[str, str],
+    ready_step_id: str,
+    param_overrides: dict[str, str],
     password: str,
     branch_timeout: float,
     room_retry_count: int,
     map_download_wait: float,
     room_debug_dir: Path,
     game_debug_dir: Path,
+    close_process_name: str,
+    retry_error_contains: list[str],
 ) -> ImageAutomation:
-    if _start_game_visible(
+    if _ready_step_visible(
         automation,
-        game_flow_path,
+        ready_flow_path,
         template_dir,
         debug_dir=game_debug_dir,
-        flow_config=game_flow_config,
+        flow_config=ready_flow_config,
+        ready_step_id=ready_step_id,
+        param_overrides=param_overrides,
     ):
         print("[chain] start game button is visible, skip room creation")
         return automation
@@ -256,6 +246,8 @@ def _ensure_room_ready(
         retry_count=room_retry_count,
         retry_wait_s=map_download_wait,
         room_flow_config=room_flow_config,
+        close_process_name=close_process_name,
+        retry_error_contains=retry_error_contains,
     )
     print(f"[chain] room ready via branch={branch}")
     return automation
@@ -273,7 +265,7 @@ def _load_workflow_dir(flow_dir: str | None) -> dict:
 
 
 def _flow_paths_from_args(args: argparse.Namespace, workflow: dict) -> dict[str, Path]:
-    flow_paths = dict(DEFAULT_FLOW_PATHS)
+    flow_paths: dict[str, Path] = {}
     workflow_dir = workflow.get("_workflow_dir")
     raw_flows = workflow.get("flows", {})
     if isinstance(raw_flows, dict):
@@ -281,17 +273,22 @@ def _flow_paths_from_args(args: argparse.Namespace, workflow: dict) -> dict[str,
             if raw_path is None:
                 continue
             flow_paths[str(name)] = _resolve_workflow_file(str(raw_path), workflow_dir)
-    cli_overrides = {
-        "room": args.room_flow,
-        "game": args.game_flow,
-        "attribute": args.attribute_flow,
-        "invasion": args.invasion_flow,
-        "save": args.save_flow,
-    }
-    for name, raw_path in cli_overrides.items():
-        if raw_path:
-            flow_paths[name] = Path(raw_path)
+    flow_paths.update(_parse_flow_overrides(args.flow, workflow_dir))
     return flow_paths
+
+
+def _parse_flow_overrides(values: list[str], workflow_dir) -> dict[str, Path]:
+    overrides: dict[str, Path] = {}
+    for value in values:
+        if "=" not in value:
+            raise ValueError(f"Invalid --flow value, expected ID=PATH: {value}")
+        name, raw_path = value.split("=", 1)
+        name = name.strip()
+        raw_path = raw_path.strip()
+        if not name or not raw_path:
+            raise ValueError(f"Invalid --flow value, expected ID=PATH: {value}")
+        overrides[name] = _resolve_workflow_file(raw_path, workflow_dir)
+    return overrides
 
 
 def _resolve_workflow_file(raw_path: str, workflow_dir) -> Path:
@@ -309,7 +306,34 @@ def _flow_order_from_workflow(workflow: dict) -> list[str]:
             order = [str(item).strip() for item in raw_order if str(item).strip()]
             if order:
                 return order
-    return list(DEFAULT_FLOW_ORDER)
+    raise ValueError("[workflow].order is required")
+
+
+def _workflow_control(workflow: dict) -> dict:
+    raw_workflow = workflow.get("workflow", {})
+    if not isinstance(raw_workflow, dict):
+        raise ValueError("workflow.toml is missing [workflow]")
+    return raw_workflow
+
+
+def _string_list(value: object) -> list[str]:
+    if isinstance(value, list):
+        return [str(item) for item in value if str(item)]
+    if value in (None, ""):
+        return []
+    return [str(value)]
+
+
+def _required_workflow_key(workflow_control: dict, key: str) -> str:
+    value = str(workflow_control.get(key) or "").strip()
+    if not value:
+        raise ValueError(f"[workflow].{key} is required")
+    return value
+
+
+def _require_flow_path(flow_paths: dict[str, Path], flow_key: str) -> None:
+    if flow_key not in flow_paths:
+        raise KeyError(f"workflow [flows] is missing required flow id: {flow_key}")
 
 
 def _workflow_params(workflow: dict) -> dict[str, str]:
@@ -321,12 +345,6 @@ def _workflow_params(workflow: dict) -> dict[str, str]:
     if isinstance(raw_workflow, dict) and raw_workflow.get("run_count") is not None:
         params.setdefault("run_count", str(raw_workflow["run_count"]))
     return params
-
-
-def _initial_window_context(flow_key: str) -> dict[str, str]:
-    if flow_key == "game":
-        return {}
-    return {"pname": "War3.exe", "window_role": "current"}
 
 
 def _run_count(raw_count: int | None, params: dict[str, str]) -> int:
@@ -350,11 +368,13 @@ def _run_create_room_with_retry(
     retry_count: int,
     retry_wait_s: float,
     room_flow_config: dict[str, str],
+    close_process_name: str,
+    retry_error_contains: list[str],
 ) -> str:
     attempts = max(1, retry_count)
     last_error: RuntimeError | None = None
     for attempt in range(1, attempts + 1):
-        _close_war3_before_room_creation()
+        _close_process_before_room_creation(close_process_name)
         _switch_to_room_window(automation, room_flow_config)
         print(f"[chain] create room attempt {attempt}/{attempts}")
         try:
@@ -368,7 +388,7 @@ def _run_create_room_with_retry(
             )
         except RuntimeError as exc:
             last_error = exc
-            if attempt >= attempts or not _looks_like_map_download_wait(exc):
+            if attempt >= attempts or not _matches_retry_error(exc, retry_error_contains):
                 raise
             print(
                 "[chain] room password input was not ready; "
@@ -380,19 +400,22 @@ def _run_create_room_with_retry(
     raise RuntimeError("Room creation failed without an error.")
 
 
-def _close_war3_before_room_creation() -> None:
-    if not _process_exists_by_name("War3.exe"):
+def _close_process_before_room_creation(process_name: str) -> None:
+    process_name = process_name.strip()
+    if not process_name or not _process_exists_by_name(process_name):
         return
-    print("[chain] War3.exe exists before room creation, force closing")
-    if not _kill_process_by_name("War3.exe"):
-        raise RuntimeError("Failed to close War3.exe before room creation.")
+    print(f"[chain] {process_name} exists before room creation, force closing")
+    if not _kill_process_by_name(process_name):
+        raise RuntimeError(f"Failed to close {process_name} before room creation.")
 
 
 def _switch_to_room_window(
     automation: ImageAutomation,
     room_flow_config: dict[str, str],
 ) -> None:
-    process_name = room_flow_config.get("pname", "Platform.exe")
+    process_name = room_flow_config.get("pname", "")
+    if not process_name:
+        return
     window_role = room_flow_config.get("window_role", "main")
     hwnd = _resolve_hwnd(
         None,
@@ -410,84 +433,70 @@ def _switch_to_room_window(
         print(f"[chain] room window=0x{hwnd:X} role={window_role}")
 
 
-def _looks_like_map_download_wait(exc: RuntimeError) -> bool:
+def _matches_retry_error(exc: RuntimeError, retry_error_contains: list[str]) -> bool:
+    if not retry_error_contains:
+        return True
     text = str(exc)
-    return any(
-        token in text
-        for token in (
-            "direct_password_box",
-            "room_password_box",
-            "Neither 2a password dialog nor 2b existing-room prompt",
-        )
-    )
+    return any(token in text for token in retry_error_contains)
 
 
-def _start_game_visible(
+def _ready_step_visible(
     automation: ImageAutomation,
     flow_path: str | Path,
     template_dir: Path,
     *,
     debug_dir: Path,
     flow_config: dict[str, str],
+    ready_step_id: str,
+    param_overrides: dict[str, str],
 ) -> bool:
-    process_name = flow_config.get("pname", "Platform.exe")
-    window_role = flow_config.get("window_role", "child")
-    try:
-        hwnd = _resolve_hwnd(
-            None,
-            process_name,
-            window_role,
-            current_hwnd=automation.hwnd,
-            title_contains=flow_config.get("title_contains", ""),
-            class_contains=flow_config.get("class_contains", ""),
-            size_filters=_window_size_filters_from_mapping(flow_config),
-            timeout_ms=0,
-        )
-    except ValueError as exc:
-        print(f"[chain] start game window not available: {exc}")
-        return False
-    if hwnd is not None and hwnd != automation.hwnd:
-        automation.hwnd = hwnd
-        automation.activate()
-        print(f"[chain] start game check window=0x{hwnd:X} role={window_role}")
+    process_name = flow_config.get("pname", "")
+    window_role = flow_config.get("window_role", "current")
+    if process_name:
+        try:
+            hwnd = _resolve_hwnd(
+                None,
+                process_name,
+                window_role,
+                current_hwnd=automation.hwnd,
+                title_contains=flow_config.get("title_contains", ""),
+                class_contains=flow_config.get("class_contains", ""),
+                size_filters=_window_size_filters_from_mapping(flow_config),
+                timeout_ms=0,
+            )
+        except ValueError as exc:
+            print(f"[chain] ready window not available: {exc}")
+            return False
+        if hwnd is not None and hwnd != automation.hwnd:
+            automation.hwnd = hwnd
+            automation.activate()
+            print(f"[chain] ready check window=0x{hwnd:X} role={window_role}")
 
-    start_step = _load_start_game_step(flow_path, template_dir)
-    result = automation.find(start_step.target)
-    preview_path = automation.save_preview(result, debug_dir / "start_game_probe.png")
+    ready_step = _load_ready_step(flow_path, template_dir, ready_step_id, param_overrides)
+    result = automation.find(ready_step.target)
+    preview_path = automation.save_preview(result, debug_dir / f"{ready_step_id}_probe.png")
     print(
-        "start_game probe: "
+        f"{ready_step_id} probe: "
         f"found={result.found}, confidence={result.match.confidence:.3f}, "
         f"center={result.screen_center}, preview={preview_path}"
     )
     return bool(result.found)
 
 
-def _load_start_game_step(flow_path: str | Path, template_dir: Path):
-    flow_file = Path(flow_path)
-    data = tomllib.loads(flow_file.read_text(encoding="utf-8"))
-    raw_steps = data.get("steps")
-    if not isinstance(raw_steps, dict) or not isinstance(raw_steps.get("start_game"), dict):
-        raise ValueError(f"Flow TOML is missing [steps.start_game]: {flow_file}")
-    raw_config = raw_steps["start_game"]
-    template = str(raw_config.get("template") or "").strip()
-    if not template:
-        raise ValueError(f"Flow TOML is missing template for [steps.start_game]: {flow_file}")
-    config = ImageFindStepConfig(
-        template=Path(template).name,
-        region=str(raw_config.get("region") or ""),
-        threshold=float(raw_config.get("threshold", 0.85)),
-        loop_count=int(raw_config.get("loop_count", raw_config.get("retry_count", 1))),
-        interval_ms=int(raw_config.get("interval_ms", raw_config.get("retry_interval_ms", 100))),
-        min_scale=float(raw_config.get("min_scale", 0.75)),
-        max_scale=float(raw_config.get("max_scale", 1.35)),
-        scale_step=float(raw_config.get("scale_step", 0.03)),
-        match_mode=str(raw_config.get("match_mode", "gray")),
+def _load_ready_step(
+    flow_path: str | Path,
+    template_dir: Path,
+    ready_step_id: str,
+    param_overrides: dict[str, str],
+):
+    steps, *_rest = load_action_flow(
+        flow_path,
+        template_dir,
+        overrides=param_overrides,
     )
-    return AutomationStep(
-        id="start_game",
-        target=template_target_from_step(config, template_dir=template_dir, name="start_game"),
-        action="click",
-    )
+    if ready_step_id not in steps:
+        raise ValueError(f"Flow TOML is missing [steps.{ready_step_id}]: {flow_path}")
+    return steps[ready_step_id]
 
 
 def _run_action_flow(

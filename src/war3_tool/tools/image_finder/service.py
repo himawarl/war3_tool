@@ -98,8 +98,17 @@ def write_image(path: str | Path, image: np.ndarray) -> Path:
     return image_path
 
 
+def runtime_base_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        executable_dir = Path(sys.executable).resolve().parent
+        if executable_dir.name.lower() == "bin":
+            return executable_dir.parent
+        return executable_dir
+    return Path.cwd()
+
+
 def ensure_template_image_dir(base_dir: str | Path | None = None) -> Path:
-    root = Path(base_dir) if base_dir is not None else Path.cwd()
+    root = Path(base_dir) if base_dir is not None else runtime_base_dir()
     target = root / "asserts" / TEMPLATE_IMAGE_DIR_NAME
     target.mkdir(parents=True, exist_ok=True)
     return target

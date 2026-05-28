@@ -24,6 +24,7 @@ from war3_tool.tools.image_finder.service import (
     foreground_window,
     list_windows,
     read_image,
+    runtime_base_dir,
     window_from_handle,
 )
 
@@ -47,7 +48,7 @@ def main() -> None:
     parser.add_argument("--hwnd", help="Target window handle, supports decimal or 0x hex.")
     parser.add_argument(
         "--pname",
-        help="Target process name, for example War3.exe. Used when --hwnd is not provided.",
+        help="Target process name. Used when --hwnd is not provided.",
     )
     parser.add_argument(
         "--window-role",
@@ -85,7 +86,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--debug-dir",
-        default="asserts/debug_previews",
+        default=str(runtime_base_dir() / "asserts" / "debug_previews"),
         help="Directory for match preview screenshots.",
     )
     parser.add_argument(

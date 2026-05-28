@@ -14,6 +14,42 @@ war3-tool-runner.exe --flow-dir F:\flows\kk_bsyzz --param run_count=10
 uv run python scripts\create_room_then_start_game.py --flow-dir F:\flows\kk_bsyzz --param run_count=10
 ```
 
+## 打包目录布局
+
+如果把执行器放到 `bin` 目录，推荐让 `asserts` 和 `bin` 平级：
+
+```text
+runtime/
+  bin/
+    war3-tool-runner.exe
+  asserts/
+    image_steps/
+      kk_bsyzz/
+        workflow.toml
+        *.toml
+    template_images/
+      *.png
+    debug_previews/
+```
+
+这种布局下，执行器默认会把 `bin\..` 当作运行根目录：
+
+- 默认模板图片目录：`runtime\asserts\template_images`
+- 默认调试预览目录：`runtime\asserts\debug_previews`
+- 流程目录仍然由外部程序传入，避免在代码里写死具体流程包。
+
+调用示例：
+
+```powershell
+runtime\bin\war3-tool-runner.exe --flow-dir runtime\asserts\image_steps\kk_bsyzz
+```
+
+外部程序如果从其他工作目录启动 exe，建议传绝对路径：
+
+```powershell
+F:\runtime\bin\war3-tool-runner.exe --flow-dir F:\runtime\asserts\image_steps\kk_bsyzz
+```
+
 ## 流程目录
 
 使用文件夹形式，不建议直接传 zip。执行器会直接读取 TOML 和模板图片，也会写调试预览。
@@ -48,6 +84,15 @@ kk_bsyzz/
 [workflow]
 name = "不思议之战"
 run_count = 10
+room_flow = "room"
+ready_flow = "game"
+ready_step = "start_game"
+close_process_before_room = "War3.exe"
+room_retry_error_contains = [
+  "direct_password_box",
+  "room_password_box",
+  "Neither 2a password dialog nor 2b existing-room prompt",
+]
 order = ["game", "attribute", "invasion", "save"]
 
 [flows]
@@ -83,7 +128,7 @@ exposed = true
 group = "存档"
 ```
 
-`[workflow].order` 表示每一轮开始游戏后的子流程执行顺序。`room` 是特殊流程，用于开始游戏按钮不存在时创建房间，不需要写进 `order`。
+`[workflow].order` 表示每一轮房间就绪后的子流程执行顺序。`room_flow` 指定房间创建流程，`ready_flow` 和 `ready_step` 指定用于判断房间是否已经就绪的步骤。脚本代码不再写死具体流程文件或具体步骤名，这些都由 `workflow.toml` 决定。
 
 ## 模板图片目录
 
@@ -184,6 +229,7 @@ execution_count
 
 ```text
 --flow-dir <目录>              读取目录内 workflow.toml
+--flow ID=PATH                 覆盖 workflow.toml 里的某个 [flows] 条目
 --template-dir <目录>          模板图片目录
 --run-count <整数>             覆盖执行轮数
 --param NAME=VALUE             覆盖全局参数，可重复传多个
@@ -199,13 +245,9 @@ execution_count
 每一轮的范围是：
 
 ```text
-检查开始游戏按钮
-  如果没有开始游戏按钮，执行创建房间
-执行 game
-执行 attribute
-执行 invasion
-执行 save
-save 内部会执行存档和游戏结束
+检查 [workflow].ready_flow / ready_step
+  如果没识别到，执行 [workflow].room_flow
+按 [workflow].order 执行每一个流程
 进入下一轮
 ```
 
