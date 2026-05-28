@@ -55,6 +55,7 @@ from war3_tool.tools.image_finder.service import (
     draw_match_preview,
     ensure_template_image_dir,
     find_template,
+    load_image_find_step,
     next_template_image_name,
     offset_match,
     qimage_bytes,
@@ -634,6 +635,7 @@ class ImageFinderPanel(QWidget):
         self._scale_step = QDoubleSpinBox()
         self._match_mode = QComboBox()
         self._save_step_button = QPushButton("保存步骤")
+        self._load_step_button = QPushButton("加载步骤")
         self._find_once_button = QPushButton("找一次")
         self._start_loop_button = QPushButton("循环找图")
         self._stop_button = QPushButton("停止")
@@ -740,6 +742,7 @@ class ImageFinderPanel(QWidget):
         form.addRow("缩放", scale_grid)
 
         button_row = QHBoxLayout()
+        button_row.addWidget(self._load_step_button)
         button_row.addWidget(self._save_step_button)
         button_row.addWidget(self._find_once_button)
         button_row.addWidget(self._start_loop_button)
@@ -799,6 +802,7 @@ class ImageFinderPanel(QWidget):
         self._select_offline_region_button.clicked.connect(self._select_offline_window_region)
         self._copy_offline_region_button.clicked.connect(self._copy_offline_window_region)
         self._offline_window_region.textChanged.connect(self._sync_source_controls)
+        self._load_step_button.clicked.connect(self._load_step)
         self._save_step_button.clicked.connect(self._save_step)
         self._source_mode.currentIndexChanged.connect(self._sync_source_controls)
         self._select_region_button.clicked.connect(self._select_region)
@@ -814,6 +818,64 @@ class ImageFinderPanel(QWidget):
         self._result_log.currentItemChanged.connect(self._show_current_logged_result)
         self._template_picker.image_pasted.connect(self._save_pasted_template_image)
         self._template_picker.file_selected.connect(self._remember_template_file_name)
+
+    def _load_step(self) -> None:
+        step_dir = Path.cwd() / "asserts" / "image_steps"
+        path_text, _selected_filter = QFileDialog.getOpenFileName(
+            self,
+            "加载图片识别步骤",
+            str(step_dir),
+            "TOML (*.toml);;All Files (*)",
+        )
+        if not path_text:
+            return
+        step_path = Path(path_text)
+        try:
+            config = load_image_find_step(step_path)
+        except (OSError, ValueError, TypeError) as exc:
+            QMessageBox.warning(self, "加载失败", f"无法读取步骤 TOML: {exc}")
+            return
+        template_path = self._resolve_step_template_path(config.template, step_path)
+        if template_path is None:
+            QMessageBox.warning(
+                self,
+                "模板图片不存在",
+                f"没有找到模板图片: {config.template}",
+            )
+            return
+        self._apply_step_config(config, template_path)
+        self._status.setText(f"步骤已加载: {step_path.name}")
+
+    def _apply_step_config(self, config: ImageFindStepConfig, template_path: Path) -> None:
+        self._template_picker.set_image_path(template_path)
+        self._region.setText(config.region)
+        self._threshold.setValue(float(config.threshold))
+        self._loop_count.setValue(int(config.loop_count))
+        self._interval_ms.setValue(int(config.interval_ms))
+        self._min_scale.setValue(float(config.min_scale))
+        self._max_scale.setValue(float(config.max_scale))
+        self._scale_step.setValue(float(config.scale_step))
+        index = self._match_mode.findData(config.match_mode)
+        if index >= 0:
+            self._match_mode.setCurrentIndex(index)
+
+    def _resolve_step_template_path(self, template: str, step_path: Path) -> Path | None:
+        template_path = Path(template)
+        candidates = []
+        if template_path.is_absolute():
+            candidates.append(template_path)
+        else:
+            candidates.extend(
+                [
+                    self._template_dir / template_path.name,
+                    step_path.parent / template_path,
+                    Path.cwd() / template_path,
+                ]
+            )
+        for candidate in candidates:
+            if candidate.exists():
+                return candidate
+        return None
 
     def _save_step(self) -> None:
         template_path = self._template_picker.image_path()
