@@ -39,6 +39,12 @@ WINDOW_SIZE_FILTER_KEYS = (
 SCHEDULE_ACTION_TYPES = {"schedule", "scheduled", "schedule_step", "scheduled_step", "timer_step"}
 TIME_ANCHOR_SET_ACTION_TYPES = {"set_time_anchor", "time_anchor", "mark_time_anchor"}
 TIME_ANCHOR_WAIT_ACTION_TYPES = {"wait_time_anchor", "wait_anchor", "await_time_anchor"}
+LOOP_STEP_ACTION_TYPES = {"loop_step", "retry_step", "wait_step"}
+RETRY_STEP_WITH_RECOVERY_ACTION_TYPES = {
+    "retry_step_with_recovery",
+    "recover_step",
+    "retry_recover_step",
+}
 NO_POST_DELAY_ACTION_TYPES = SCHEDULE_ACTION_TYPES | TIME_ANCHOR_SET_ACTION_TYPES
 
 
@@ -729,6 +735,7 @@ class _FlowRuntime:
         self.lock = threading.RLock()
         self.timers: list[threading.Timer] = []
         self.time_anchors: dict[str, float] = {}
+        self.action_visits: dict[str, int] = {}
 
     def schedule(self, delay_ms: int, label: str, callback) -> None:
         due_at = time.strftime(
@@ -786,6 +793,8 @@ def _step_config_from_mapping(
         ("min_scale", float),
         ("max_scale", float),
         ("scale_step", float),
+        ("min_color_ratio", float),
+        ("color_dominance", float),
     ):
         value = data.get(field)
         if value is None and field in aliases:
@@ -795,6 +804,10 @@ def _step_config_from_mapping(
     match_mode = data.get("match_mode")
     if match_mode is not None:
         kwargs["match_mode"] = str(match_mode)
+    for field in ("color_check", "color_scope", "color_region"):
+        value = data.get(field)
+        if value not in (None, ""):
+            kwargs[field] = str(value)
     return ImageFindStepConfig(**kwargs)
 
 
@@ -823,6 +836,26 @@ def _run_flow_actions(
         action = actions[index]
         action_number = index + 1
         label = f"{label_prefix}.{action_number}"
+        visit_key = str(action.get("id") or label)
+        max_visits = _optional_int(action.get("max_visits") or action.get("max_runs"))
+        if max_visits is not None:
+            visits = runtime.action_visits.get(visit_key, 0) + 1
+            runtime.action_visits[visit_key] = visits
+            if visits > max_visits:
+                policy, target = _limit_policy(action)
+                runner.on_log(
+                    f"[flow] {label}: max_visits {max_visits} reached, policy={policy}"
+                )
+                if policy == "stop":
+                    return
+                if policy == "goto" and target:
+                    if target not in action_labels:
+                        raise KeyError(f"Unknown limit action id: {target}")
+                    print(f"[flow] {label}: goto {target}")
+                    index = action_labels[target]
+                    continue
+                index += 1
+                continue
         if not _action_condition_matches(action, params):
             print(f"[flow] {label}: skipped by condition")
             index += 1
@@ -833,7 +866,10 @@ def _run_flow_actions(
             if action_type in NO_POST_DELAY_ACTION_TYPES
             else _action_delay_ms(action, default_delay_ms)
         )
-        repeat = max(1, int(action.get("repeat", action.get("times", 1))))
+        repeat_value = action.get("repeat", action.get("times", 1))
+        if action_type in LOOP_STEP_ACTION_TYPES | RETRY_STEP_WITH_RECOVERY_ACTION_TYPES:
+            repeat_value = action.get("repeat", 1)
+        repeat = max(1, int(repeat_value))
         if repeat > 1:
             print(f"[flow] {label}: repeat {repeat}")
         control = None
@@ -1071,6 +1107,129 @@ def _run_flow_action_once(
             default_delay_ms,
             template_dir,
         )
+    elif action_type in LOOP_STEP_ACTION_TYPES:
+        step_name = str(action.get("step") or "").strip()
+        if step_name not in steps:
+            raise KeyError(f"Unknown flow step: {step_name}")
+        attempts = max(
+            1,
+            _int_or_default(
+                action.get("attempts"),
+                action.get("count"),
+                action.get("loop_count"),
+                action.get("times"),
+                default=1,
+            ),
+        )
+        interval_ms = max(
+            0,
+            _int_or_default(
+                action.get("interval_ms"),
+                action.get("check_interval_ms"),
+                action.get("retry_interval_ms"),
+                default=default_delay_ms,
+            ),
+        )
+        step_action = str(
+            action.get("step_action") or action.get("mode") or "click_step"
+        ).strip().lower()
+        print(
+            f"[flow] {label}: loop_step {step_name}, attempts={attempts}, "
+            f"interval={interval_ms} ms"
+        )
+        step = steps[step_name]
+        if step_action in {"find", "find_step"}:
+            step = _step_with_action(step, "find")
+        elif step_action in {"move", "move_step"}:
+            step = _step_with_action(step, "move")
+        if action.get("click_settle_ms") is not None:
+            step = _step_with_click_settle_ms(step, int(action["click_settle_ms"]))
+        last_error: RuntimeError | None = None
+        for attempt in range(1, attempts + 1):
+            try:
+                if step is steps[step_name]:
+                    runner.run_step(step_name)
+                else:
+                    StepRunner(
+                        automation,
+                        [step],
+                        debug_dir=runner.debug_dir,
+                        on_log=runner.on_log,
+                    ).run_step(step.id)
+            except RuntimeError as exc:
+                last_error = exc
+                runner.on_log(f"[flow] {label}.{attempt}/{attempts}: step not ready: {exc}")
+                if attempt < attempts and interval_ms > 0:
+                    time.sleep(interval_ms / 1000)
+                continue
+            print(f"[flow] {label}: loop_step matched at {attempt}/{attempts}")
+            return None
+        policy, target = _failure_policy(action)
+        if policy == "stop" and last_error is not None:
+            raise last_error
+        if policy == "goto" and target:
+            return {"goto": target}
+        return None
+    elif action_type in RETRY_STEP_WITH_RECOVERY_ACTION_TYPES:
+        step_name = str(action.get("step") or "").strip()
+        if step_name not in steps:
+            raise KeyError(f"Unknown flow step: {step_name}")
+        recovery_group = str(
+            action.get("recovery_group")
+            or action.get("recover_group")
+            or action.get("run")
+            or action.get("group")
+            or ""
+        ).strip()
+        if recovery_group and recovery_group not in groups:
+            raise KeyError(f"Unknown flow group: {recovery_group}")
+        attempts = max(
+            1,
+            _int_or_default(
+                action.get("attempts"),
+                action.get("count"),
+                action.get("max_attempts"),
+                default=1,
+            ),
+        )
+        print(
+            f"[flow] {label}: retry_step_with_recovery {step_name}, "
+            f"attempts={attempts}, recovery={recovery_group or '-'}"
+        )
+        last_error: RuntimeError | None = None
+        for attempt in range(1, attempts + 1):
+            try:
+                runner.run_step(step_name)
+            except RuntimeError as exc:
+                last_error = exc
+                runner.on_log(
+                    f"[flow] {label}.{attempt}/{attempts}: step failed: {exc}"
+                )
+                if attempt < attempts and recovery_group:
+                    _run_flow_actions(
+                        automation,
+                        runner,
+                        steps,
+                        groups[recovery_group],
+                        groups,
+                        params,
+                        default_delay_ms=default_delay_ms,
+                        template_dir=template_dir,
+                        flow_dir=flow_dir,
+                        rules=rules,
+                        label_prefix=f"{label}.recover{attempt}",
+                        window_context=window_context,
+                        runtime=runtime,
+                    )
+                continue
+            print(f"[flow] {label}: retry_step_with_recovery matched at {attempt}/{attempts}")
+            return None
+        policy, target = _failure_policy(action)
+        if policy == "stop" and last_error is not None:
+            raise last_error
+        if policy == "goto" and target:
+            return {"goto": target}
+        return None
     elif action_type in {"click_step", "find_step", "move_step", "step"}:
         step_name = str(action.get("step") or "").strip()
         if step_name not in steps:
@@ -1403,6 +1562,15 @@ def _failure_policy(action: dict) -> tuple[str, str | None]:
         or action.get("fallback")
         or "next"
     ).strip()
+    return _parse_flow_policy(raw)
+
+
+def _limit_policy(action: dict) -> tuple[str, str | None]:
+    raw = str(action.get("on_limit") or action.get("limit") or "next").strip()
+    return _parse_flow_policy(raw)
+
+
+def _parse_flow_policy(raw: str) -> tuple[str, str | None]:
     normalized = raw.lower()
     for prefix in ("goto:", "goto ", "jump:", "jump "):
         if normalized.startswith(prefix):
@@ -1563,6 +1731,8 @@ def _step_config_from_rule(rule: dict, region: str) -> ImageFindStepConfig:
         ("min_scale", float),
         ("max_scale", float),
         ("scale_step", float),
+        ("min_color_ratio", float),
+        ("color_dominance", float),
     ):
         value = rule.get(field)
         if value not in (None, ""):
@@ -1570,6 +1740,10 @@ def _step_config_from_rule(rule: dict, region: str) -> ImageFindStepConfig:
     match_mode = rule.get("match_mode")
     if match_mode not in (None, ""):
         kwargs["match_mode"] = str(match_mode)
+    for field in ("color_check", "color_scope", "color_region"):
+        value = rule.get(field)
+        if value not in (None, ""):
+            kwargs[field] = str(value)
     return ImageFindStepConfig(**kwargs)
 
 

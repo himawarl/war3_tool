@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
-    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -36,10 +35,14 @@ from PySide6.QtWidgets import (
 )
 
 from war3_tool.tools.image_finder.service import (
+    DEFAULT_STEP_COLOR_CHECK,
+    DEFAULT_STEP_COLOR_DOMINANCE,
+    DEFAULT_STEP_COLOR_SCOPE,
     DEFAULT_STEP_INTERVAL_MS,
     DEFAULT_STEP_LOOP_COUNT,
     DEFAULT_STEP_MATCH_MODE,
     DEFAULT_STEP_MAX_SCALE,
+    DEFAULT_STEP_MIN_COLOR_RATIO,
     DEFAULT_STEP_MIN_SCALE,
     DEFAULT_STEP_SCALE_STEP,
     DEFAULT_STEP_THRESHOLD,
@@ -191,6 +194,81 @@ class _ImageRegionDialog(QDialog):
 
     def _accept_rect(self, rect: tuple[int, int, int, int]) -> None:
         self._selected_rect = rect
+        self.accept()
+
+
+class _ColorPickCanvas(QLabel):
+    selected = Signal(str)
+
+    def __init__(self, pixmap: QPixmap) -> None:
+        super().__init__()
+        self._source_pixmap = pixmap
+        self._source_image = pixmap.toImage()
+        self._scaled_pixmap = QPixmap()
+        self._image_rect = QRect()
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setMinimumSize(640, 460)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override name.
+        super().resizeEvent(event)
+        self._rescale()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override name.
+        super().showEvent(event)
+        self._rescale()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt override name.
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        point = event.position().toPoint()
+        if not self._image_rect.contains(point):
+            return
+        image_point = self._display_point_to_image_point(point)
+        color = self._source_image.pixelColor(image_point)
+        self.selected.emit(f"#{color.red():02x}{color.green():02x}{color.blue():02x}")
+
+    def _rescale(self) -> None:
+        if self._source_pixmap.isNull():
+            return
+        self._scaled_pixmap = self._source_pixmap.scaled(
+            self.size(),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        x = max(0, (self.width() - self._scaled_pixmap.width()) // 2)
+        y = max(0, (self.height() - self._scaled_pixmap.height()) // 2)
+        self._image_rect = QRect(x, y, self._scaled_pixmap.width(), self._scaled_pixmap.height())
+        self.setPixmap(self._scaled_pixmap)
+
+    def _display_point_to_image_point(self, point: QPoint) -> QPoint:
+        scale_x = self._source_pixmap.width() / max(1, self._image_rect.width())
+        scale_y = self._source_pixmap.height() / max(1, self._image_rect.height())
+        x = round((point.x() - self._image_rect.x()) * scale_x)
+        y = round((point.y() - self._image_rect.y()) * scale_y)
+        return QPoint(
+            max(0, min(self._source_pixmap.width() - 1, x)),
+            max(0, min(self._source_pixmap.height() - 1, y)),
+        )
+
+
+class _ColorPickDialog(QDialog):
+    def __init__(self, pixmap: QPixmap, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("取色")
+        self._color_value = ""
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("在图片里点击要判断的真实颜色。"))
+        self._canvas = _ColorPickCanvas(pixmap)
+        self._canvas.selected.connect(self._accept_color)
+        layout.addWidget(self._canvas, 1)
+        self.resize(760, 560)
+
+    def color_value(self) -> str:
+        return self._color_value
+
+    def _accept_color(self, color_value: str) -> None:
+        self._color_value = color_value
         self.accept()
 
 
@@ -420,6 +498,11 @@ class _ImageFindThread(QThread):
         max_scale: float,
         scale_step: float,
         match_mode: str,
+        color_check: str,
+        color_scope: str,
+        color_region: str,
+        min_color_ratio: float,
+        color_dominance: float,
         stop_event: threading.Event,
     ) -> None:
         super().__init__()
@@ -435,6 +518,11 @@ class _ImageFindThread(QThread):
         self._max_scale = max_scale
         self._scale_step = scale_step
         self._match_mode = match_mode
+        self._color_check = color_check
+        self._color_scope = color_scope
+        self._color_region = color_region
+        self._min_color_ratio = min_color_ratio
+        self._color_dominance = color_dominance
         self._stop_event = stop_event
 
     def run(self) -> None:
@@ -469,6 +557,11 @@ class _ImageFindThread(QThread):
                 max_scale=self._max_scale,
                 scale_step=self._scale_step,
                 match_mode=self._match_mode,
+                color_check=self._color_check,
+                color_scope=self._color_scope,
+                color_region=self._color_region,
+                min_color_ratio=self._min_color_ratio,
+                color_dominance=self._color_dominance,
             )
             match = offset_match(match_local, (x, y))
             candidate = _SourceCandidate(
@@ -634,6 +727,18 @@ class ImageFinderPanel(QWidget):
         self._max_scale = QDoubleSpinBox()
         self._scale_step = QDoubleSpinBox()
         self._match_mode = QComboBox()
+        self._color_value = QLineEdit()
+        self._pick_color_button = QPushButton("取色")
+        self._clear_color_button = QPushButton("清空")
+        self._color_swatch = QLabel()
+        self._color_row_label = QLabel("颜色判断")
+        self._color_row_host = QWidget()
+        self._color_options_label = QLabel("颜色配置")
+        self._color_options_host = QWidget()
+        self._color_scope = QComboBox()
+        self._color_region = QLineEdit()
+        self._min_color_ratio = QDoubleSpinBox()
+        self._color_dominance = QDoubleSpinBox()
         self._save_step_button = QPushButton("保存步骤")
         self._load_step_button = QPushButton("加载步骤")
         self._find_once_button = QPushButton("找一次")
@@ -718,7 +823,8 @@ class ImageFinderPanel(QWidget):
         timing_row.addStretch(1)
         form.addRow("参数", timing_row)
 
-        scale_grid = QGridLayout()
+        scale_row = QHBoxLayout()
+        scale_row.setSpacing(0)
         self._min_scale.setRange(0.2, 3.0)
         self._max_scale.setRange(0.2, 3.0)
         self._scale_step.setRange(0.01, 0.5)
@@ -732,14 +838,62 @@ class ImageFinderPanel(QWidget):
             spin_box.setDecimals(2)
             spin_box.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
             spin_box.setMaximumWidth(110)
-        scale_grid.setHorizontalSpacing(8)
-        scale_grid.addWidget(QLabel("最小"), 0, 0)
-        scale_grid.addWidget(self._min_scale, 0, 1)
-        scale_grid.addWidget(QLabel("最大"), 0, 2)
-        scale_grid.addWidget(self._max_scale, 0, 3)
-        scale_grid.addWidget(QLabel("步长"), 0, 4)
-        scale_grid.addWidget(self._scale_step, 0, 5)
-        form.addRow("缩放", scale_grid)
+        for label_text, spin_box in (
+            ("最小", self._min_scale),
+            ("最大", self._max_scale),
+            ("步长", self._scale_step),
+        ):
+            label = QLabel(label_text)
+            label.setContentsMargins(0, 0, 4, 0)
+            spin_box.setContentsMargins(0, 0, 8, 0)
+            scale_row.addWidget(label)
+            scale_row.addWidget(spin_box)
+        scale_row.addStretch(1)
+        form.addRow("缩放", scale_row)
+
+        self._color_scope.addItem("匹配图", DEFAULT_STEP_COLOR_SCOPE)
+        self._color_scope.addItem("取图范围", "search")
+        self._color_value.setPlaceholderText("未取色")
+        self._color_value.setMaximumWidth(95)
+        self._color_swatch.setFixedSize(28, 22)
+        self._set_color_value(DEFAULT_STEP_COLOR_CHECK)
+        self._color_region.setPlaceholderText("颜色范围 x,y,w,h；留空完整")
+        self._color_region.setMaximumWidth(180)
+        self._min_color_ratio.setRange(0.0, 1.0)
+        self._min_color_ratio.setSingleStep(0.01)
+        self._min_color_ratio.setDecimals(2)
+        self._min_color_ratio.setValue(DEFAULT_STEP_MIN_COLOR_RATIO)
+        self._color_dominance.setRange(0.0, 20.0)
+        self._color_dominance.setSingleStep(0.1)
+        self._color_dominance.setDecimals(2)
+        self._color_dominance.setValue(DEFAULT_STEP_COLOR_DOMINANCE)
+        for spin_box in (self._min_color_ratio, self._color_dominance):
+            spin_box.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+            spin_box.setMaximumWidth(90)
+        color_row = QHBoxLayout(self._color_row_host)
+        color_row.setContentsMargins(0, 0, 0, 0)
+        color_row.setSpacing(8)
+        color_row.addWidget(QLabel("颜色"))
+        color_row.addWidget(self._color_swatch)
+        color_row.addWidget(self._color_value)
+        color_row.addWidget(self._pick_color_button)
+        color_row.addWidget(self._clear_color_button)
+        color_row.addStretch(1)
+        form.addRow(self._color_row_label, self._color_row_host)
+
+        color_options_row = QHBoxLayout(self._color_options_host)
+        color_options_row.setContentsMargins(0, 0, 0, 0)
+        color_options_row.setSpacing(8)
+        color_options_row.addWidget(QLabel("统计"))
+        color_options_row.addWidget(self._color_scope)
+        color_options_row.addWidget(QLabel("区域"))
+        color_options_row.addWidget(self._color_region)
+        color_options_row.addWidget(QLabel("比例"))
+        color_options_row.addWidget(self._min_color_ratio)
+        color_options_row.addWidget(QLabel("优势"))
+        color_options_row.addWidget(self._color_dominance)
+        color_options_row.addStretch(1)
+        form.addRow(self._color_options_label, self._color_options_host)
 
         button_row = QHBoxLayout()
         button_row.addWidget(self._load_step_button)
@@ -810,6 +964,10 @@ class ImageFinderPanel(QWidget):
         self._find_once_button.clicked.connect(lambda: self._start_find(loop_count=1))
         self._start_loop_button.clicked.connect(lambda: self._start_find())
         self._stop_button.clicked.connect(self._stop_find)
+        self._pick_color_button.clicked.connect(self._pick_color_from_template)
+        self._clear_color_button.clicked.connect(lambda: self._set_color_value(""))
+        self._color_value.textChanged.connect(self._sync_color_swatch)
+        self._match_mode.currentIndexChanged.connect(self._sync_color_controls)
         self._selector.selected.connect(self._set_selected_region)
         self._selector.cancelled.connect(self._on_region_cancelled)
         self._window_picker.selected.connect(self._set_selected_window)
@@ -858,6 +1016,13 @@ class ImageFinderPanel(QWidget):
         index = self._match_mode.findData(config.match_mode)
         if index >= 0:
             self._match_mode.setCurrentIndex(index)
+        self._set_color_value(config.color_check)
+        scope_index = self._color_scope.findData(config.color_scope)
+        if scope_index >= 0:
+            self._color_scope.setCurrentIndex(scope_index)
+        self._color_region.setText(config.color_region)
+        self._min_color_ratio.setValue(float(config.min_color_ratio))
+        self._color_dominance.setValue(float(config.color_dominance))
 
     def _resolve_step_template_path(self, template: str, step_path: Path) -> Path | None:
         template_path = Path(template)
@@ -905,9 +1070,47 @@ class ImageFinderPanel(QWidget):
             max_scale=self._max_scale.value(),
             scale_step=self._scale_step.value(),
             match_mode=str(self._match_mode.currentData() or DEFAULT_STEP_MATCH_MODE),
+            color_check=self._color_value.text().strip(),
+            color_scope=str(self._color_scope.currentData() or DEFAULT_STEP_COLOR_SCOPE),
+            color_region=self._color_region.text().strip(),
+            min_color_ratio=self._min_color_ratio.value(),
+            color_dominance=self._color_dominance.value(),
         )
         save_image_find_step(path, config)
         self._status.setText(f"步骤已保存: {path.name}")
+
+    def _pick_color_from_template(self) -> None:
+        pixmap = self._template_picker.pixmap()
+        if pixmap.isNull():
+            QMessageBox.warning(self, "无法取色", "请先选择或粘贴模板图片。")
+            return
+        dialog = _ColorPickDialog(pixmap, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._set_color_value(dialog.color_value())
+
+    def _set_color_value(self, color_value: str) -> None:
+        self._color_value.setText(color_value.strip())
+        self._sync_color_swatch()
+
+    def _sync_color_swatch(self) -> None:
+        color_value = self._color_value.text().strip()
+        color = QColor(color_value) if color_value else QColor("#111827")
+        if not color.isValid():
+            color = QColor("#111827")
+        border = "#f59e0b" if color_value else "#334155"
+        self._color_swatch.setStyleSheet(
+            f"background: {color.name()}; border: 1px solid {border}; border-radius: 3px;"
+        )
+        self._sync_color_controls()
+
+    def _sync_color_controls(self) -> None:
+        is_color_mode = self._match_mode.currentData() == MATCH_MODE_COLOR
+        has_color = bool(self._color_value.text().strip())
+        self._color_row_label.setVisible(is_color_mode)
+        self._color_row_host.setVisible(is_color_mode)
+        self._color_options_label.setVisible(is_color_mode and has_color)
+        self._color_options_host.setVisible(is_color_mode and has_color)
 
     def _save_pasted_template_image(self, pixmap: QPixmap) -> None:
         default_name = next_template_image_name(
@@ -1192,6 +1395,11 @@ class ImageFinderPanel(QWidget):
             max_scale=max(self._min_scale.value(), self._max_scale.value()),
             scale_step=self._scale_step.value(),
             match_mode=str(self._match_mode.currentData() or DEFAULT_STEP_MATCH_MODE),
+            color_check=self._color_value.text().strip(),
+            color_scope=str(self._color_scope.currentData() or DEFAULT_STEP_COLOR_SCOPE),
+            color_region=self._color_region.text().strip(),
+            min_color_ratio=self._min_color_ratio.value(),
+            color_dominance=self._color_dominance.value(),
             stop_event=self._stop_event,
         )
         self._thread.result.connect(self._show_result)
@@ -1220,9 +1428,15 @@ class ImageFinderPanel(QWidget):
         match = result.match
         center = result.global_center or match.center
         status = "找到" if match.found else "未达到相似度"
+        color_text = ""
+        if not match.color_pass or match.color_ratio > 0:
+            color_text = (
+                f", color={match.color_ratio:.3f}, "
+                f"dominance={match.color_dominance:.2f}"
+            )
         self._status.setText(
             f"{status}: {match.confidence:.3f}, scale={match.scale:.2f}, "
-            f"center={center}, 第 {result.iteration} 次, {result.elapsed_ms} ms"
+            f"center={center}{color_text}, 第 {result.iteration} 次, {result.elapsed_ms} ms"
         )
         self._log.setText(f"目标: {result.target_name}")
 
@@ -1232,7 +1446,8 @@ class ImageFinderPanel(QWidget):
         status = "找到" if match.found else "未达到"
         item = QListWidgetItem(
             f"{result.iteration}. {status}  conf={match.confidence:.3f}  "
-            f"scale={match.scale:.2f}  center={center}  {result.elapsed_ms}ms"
+            f"scale={match.scale:.2f}  color={match.color_ratio:.2f}  "
+            f"center={center}  {result.elapsed_ms}ms"
         )
         item.setData(Qt.ItemDataRole.UserRole, result)
         item.setToolTip(result.target_name)

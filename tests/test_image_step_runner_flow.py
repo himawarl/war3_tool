@@ -34,6 +34,24 @@ class _FakeRunner:
     on_log = staticmethod(lambda message: None)
 
 
+class _RetryStepRunner:
+    debug_dir = Path("debug")
+
+    def __init__(self, failures_before_success: int) -> None:
+        self.failures_before_success = failures_before_success
+        self.calls: list[str] = []
+        self.logs: list[str] = []
+
+    def on_log(self, message: str) -> None:
+        self.logs.append(message)
+
+    def run_step(self, step_name: str) -> object:
+        self.calls.append(step_name)
+        if len(self.calls) <= self.failures_before_success:
+            raise RuntimeError(f"{step_name} missing")
+        return object()
+
+
 class _FakeInputController:
     def __init__(self) -> None:
         self.events: list[str] = []
@@ -124,6 +142,117 @@ def test_process_exists_action_can_jump(monkeypatch: pytest.MonkeyPatch, tmp_pat
     )
 
     assert automation.events == ["key:b"]
+
+
+def test_loop_step_stops_after_first_success(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    automation = _FakeAutomation()
+    runner = _RetryStepRunner(failures_before_success=2)
+    sleeps: list[float] = []
+    monkeypatch.setattr(image_step_runner.time, "sleep", lambda seconds: sleeps.append(seconds))
+
+    _run_flow_actions(
+        automation,
+        runner,
+        {"claim": object()},
+        [
+            {
+                "type": "loop_step",
+                "step": "claim",
+                "attempts": 20,
+                "interval_ms": 10_000,
+            },
+            {
+                "type": "key",
+                "key": "a",
+            },
+        ],
+        {},
+        {},
+        default_delay_ms=0,
+        template_dir=tmp_path,
+        flow_dir=tmp_path,
+    )
+
+    assert runner.calls == ["claim", "claim", "claim"]
+    assert sleeps == [10.0, 10.0]
+    assert automation.events == ["key:a"]
+
+
+def test_retry_step_with_recovery_limits_attempts(
+    tmp_path: Path,
+) -> None:
+    automation = _FakeAutomation()
+    runner = _RetryStepRunner(failures_before_success=2)
+
+    _run_flow_actions(
+        automation,
+        runner,
+        {"save_npc": object()},
+        [
+            {
+                "type": "retry_step_with_recovery",
+                "step": "save_npc",
+                "attempts": 3,
+                "recovery_group": "recover_menu",
+                "on_failure": "stop",
+            },
+            {
+                "type": "key",
+                "key": "a",
+            },
+        ],
+        {
+            "recover_menu": [
+                {"type": "key", "key": "F2"},
+                {"type": "key", "key": "F1"},
+            ],
+        },
+        {},
+        default_delay_ms=0,
+        template_dir=tmp_path,
+        flow_dir=tmp_path,
+    )
+
+    assert runner.calls == ["save_npc", "save_npc", "save_npc"]
+    assert automation.events == ["key:F2", "key:F1", "key:F2", "key:F1", "key:a"]
+
+
+def test_action_max_visits_can_jump_to_next_section(tmp_path: Path) -> None:
+    automation = _FakeAutomation()
+
+    _run_flow_actions(
+        automation,
+        _FakeRunner(),
+        {},
+        [
+            {
+                "id": "repeat_a",
+                "type": "key",
+                "key": "a",
+                "max_visits": 2,
+                "on_limit": "goto:done",
+            },
+            {
+                "type": "goto",
+                "target": "repeat_a",
+            },
+            {
+                "id": "done",
+                "type": "key",
+                "key": "b",
+            },
+        ],
+        {},
+        {},
+        default_delay_ms=0,
+        template_dir=tmp_path,
+        flow_dir=tmp_path,
+    )
+
+    assert automation.events == ["key:a", "key:a", "key:b"]
 
 
 def test_kill_process_action_uses_process_name(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import time
 from collections.abc import Callable, Iterable
@@ -10,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from war3_tool.tools.image_finder.service import (
+    DEFAULT_STEP_COLOR_DOMINANCE,
     ImageFindStepConfig,
     ImageMatch,
     activate_window,
@@ -20,6 +22,7 @@ from war3_tool.tools.image_finder.service import (
     offset_match,
     read_image,
     resolve_interaction_window,
+    window_from_handle,
     write_image,
 )
 
@@ -85,6 +88,11 @@ class FindOptions:
     timeout_s: float = 3.0
     interval_s: float = 0.1
     match_mode: str = "gray"
+    color_check: str = ""
+    color_scope: str = "match"
+    color_region: str = ""
+    min_color_ratio: float = 0.0
+    color_dominance: float = DEFAULT_STEP_COLOR_DOMINANCE
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +122,11 @@ def template_target_from_step(
             max_scale=config.max_scale,
             scale_step=config.scale_step,
             match_mode=config.match_mode,
+            color_check=config.color_check,
+            color_scope=config.color_scope,
+            color_region=config.color_region,
+            min_color_ratio=config.min_color_ratio,
+            color_dominance=config.color_dominance,
         ),
     )
 
@@ -258,6 +271,11 @@ class ImageAutomation:
                 max_scale=target.options.max_scale,
                 scale_step=target.options.scale_step,
                 match_mode=target.options.match_mode,
+                color_check=target.options.color_check,
+                color_scope=target.options.color_scope,
+                color_region=target.options.color_region,
+                min_color_ratio=target.options.min_color_ratio,
+                color_dominance=target.options.color_dominance,
             )
             match = offset_match(local_match, (left, top))
             result = LocatedImage(target, source, match, search_rect)
@@ -360,10 +378,34 @@ class ImageAutomation:
         point = current_position()
         if point is None:
             return False
-        target = (max(0, int(point[0]) + int(dx)), max(0, int(point[1]) + int(dy)))
+        resolved_dx, resolved_dy = self._bounded_displacement(point, dx, dy)
+        target = (
+            max(0, int(point[0]) + resolved_dx),
+            max(0, int(point[1]) + resolved_dy),
+        )
         move_to(target)
         self._sleep(0.08)
         return True
+
+    def _bounded_displacement(self, point: Point, dx: int, dy: int) -> tuple[int, int]:
+        if self.hwnd is None:
+            return (int(dx), int(dy))
+        target = window_from_handle(self._target_hwnd())
+        if target is None:
+            return (int(dx), int(dy))
+        left, top = target.client_origin
+        width, height = target.client_size
+        right = left + max(0, width)
+        bottom = top + max(0, height)
+        resolved_dx = int(dx)
+        resolved_dy = int(dy)
+        next_x = int(point[0]) + resolved_dx
+        next_y = int(point[1]) + resolved_dy
+        if next_x < left or next_x >= right:
+            resolved_dx = -resolved_dx
+        if next_y < top or next_y >= bottom:
+            resolved_dy = -resolved_dy
+        return (resolved_dx, resolved_dy)
 
     def remember_match_exclusion(
         self,
@@ -412,8 +454,17 @@ class ImageAutomation:
             masked[top:bottom, left:right] = 0
         return masked
 
-    def save_preview(self, result: LocatedImage, path: str | Path) -> Path:
+    def save_preview(self, result: LocatedImage, path: str | Path) -> Path | None:
+        if not debug_previews_enabled():
+            return None
         return write_image(path, result.preview())
+
+
+def debug_previews_enabled() -> bool:
+    override = os.environ.get("WAR3_TOOL_DEBUG_PREVIEWS", "").strip().lower()
+    if override:
+        return override in {"1", "true", "yes", "on"}
+    return not getattr(sys, "frozen", False)
 
 
 class _LocalInputController:

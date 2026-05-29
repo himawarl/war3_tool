@@ -17,7 +17,7 @@ from war3_tool.automation import (
     template_target_from_step,
 )
 from war3_tool.automation.vision import _windows_virtual_key
-from war3_tool.tools.image_finder.service import ImageFindStepConfig, ImageMatch
+from war3_tool.tools.image_finder.service import ImageFindStepConfig, ImageMatch, WindowTarget
 
 
 class _FakeInputController:
@@ -90,6 +90,33 @@ def test_image_automation_finds_template_inside_region(tmp_path: Path) -> None:
     assert result.search_rect == (64, 54, 80, 60)
 
 
+def test_image_automation_skips_debug_preview_when_frozen(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    np = pytest.importorskip("numpy")
+    template_path = tmp_path / "target.png"
+    template = _write_template(template_path)
+    image = np.zeros((80, 100, 3), dtype=np.uint8)
+    image[20:38, 40:64] = template
+    target = TemplateTarget(
+        name="target",
+        image_path=template_path,
+        options=FindOptions(threshold=0.95, timeout_s=0),
+    )
+    client = ImageAutomation(
+        source_provider=lambda: [SourceFrame(image=image, origin=(0, 0), method="test")]
+    )
+    result = client.find(target)
+    preview_path = tmp_path / "preview.png"
+
+    monkeypatch.setattr("war3_tool.automation.vision.sys.frozen", True, raising=False)
+    monkeypatch.delenv("WAR3_TOOL_DEBUG_PREVIEWS", raising=False)
+
+    assert client.save_preview(result, preview_path) is None
+    assert not preview_path.exists()
+
+
 def test_image_automation_clicks_screen_center(tmp_path: Path) -> None:
     np = pytest.importorskip("numpy")
     template_path = tmp_path / "target.png"
@@ -120,6 +147,32 @@ def test_image_automation_can_displace_mouse() -> None:
 
     assert controller.events == ["move@(300, 100)"]
     assert controller.position == (300, 100)
+
+
+def test_image_automation_displace_mouse_reverses_at_window_edge(monkeypatch) -> None:
+    controller = _FakeInputController()
+    controller.position = (295, 105)
+
+    def window_from_handle(hwnd: int) -> WindowTarget:
+        return WindowTarget(
+            hwnd=hwnd,
+            title="test",
+            class_name="TestWindow",
+            process_name="Test.exe",
+            rect=(100, 100, 300, 300),
+            client_origin=(100, 100),
+            client_size=(200, 200),
+            visible=True,
+            minimized=False,
+        )
+
+    monkeypatch.setattr("war3_tool.automation.vision.window_from_handle", window_from_handle)
+    client = ImageAutomation(hwnd=123, input_controller=controller, sleep=lambda _seconds: None)
+
+    assert client.displace_mouse(100, -100)
+
+    assert controller.events == ["move@(195, 205)"]
+    assert controller.position == (195, 205)
 
 
 def test_image_automation_excludes_remembered_match_region(tmp_path: Path) -> None:

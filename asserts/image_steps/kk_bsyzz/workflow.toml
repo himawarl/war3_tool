@@ -5,7 +5,7 @@ room_flow = "room"
 ready_flow = "game"
 ready_step = "start_game"
 close_process_before_room = "War3.exe"
-pre_room_confirm_steps = ["kk_等待超时.toml"]
+pre_room_confirm_steps = ["kk_关闭红包.toml", "kk_等待超时.toml"]
 room_retry_error_contains = [
   "direct_password_box",
   "room_password_box",
@@ -18,6 +18,7 @@ room = "kk_创建密码房间.toml"
 game = "kk_war3_游戏开始.toml"
 attribute = "kk_war3_修改属性_10_1.toml"
 invasion = "kk_war3_异界入侵_11_1.toml"
+pre_clear = "kk_war3_通关前检查.toml"
 save = "kk_war3_存档流程.toml"
 
 [params]
@@ -126,12 +127,12 @@ type = "int"
 unit = "ms"
 
 [param_meta.clear_confirm_delay_minutes]
-label = "通关计时"
+label = "通关前检查计时"
 type = "int"
 unit = "minute"
 exposed = true
 group = "基础"
-description = "开始游戏流程完成后设置时间锚点，到时间后允许通关流程继续。"
+description = "开始游戏流程完成后设置时间锚点，到时间后先执行通关前检查，再进入通关流程。"
 
 [param_meta.cg_yj]
 label = "挑战异界入侵"

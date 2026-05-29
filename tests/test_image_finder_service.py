@@ -6,7 +6,9 @@ import cv2
 import numpy as np
 
 from war3_tool.tools.image_finder.service import (
+    COLOR_CHECK_GOLD,
     ImageFindStepConfig,
+    bgr_to_hex_color,
     draw_match_preview,
     ensure_template_image_dir,
     find_template,
@@ -60,6 +62,52 @@ def test_find_template_color_mode_rejects_same_shape_different_color() -> None:
 
     assert gray_match.confidence > color_match.confidence
     assert not color_match.found
+
+
+def test_find_template_can_require_gold_color_ratio() -> None:
+    template = np.zeros((20, 20, 3), dtype=np.uint8)
+    template[:] = (40, 150, 230)
+    source = np.zeros((60, 80, 3), dtype=np.uint8)
+    source[20:40, 30:50] = template
+    cv2.rectangle(source, (0, 0), (79, 59), (255, 0, 0), -1)
+    source[20:40, 30:50] = template
+
+    match = find_template(
+        source,
+        template,
+        threshold=0.8,
+        color_check=COLOR_CHECK_GOLD,
+        color_scope="search",
+        min_color_ratio=0.2,
+        color_dominance=1.2,
+    )
+
+    assert match.confidence > 0.8
+    assert match.color_ratio < 0.2
+    assert not match.color_pass
+    assert not match.found
+
+
+def test_find_template_can_require_sampled_hex_color_ratio() -> None:
+    template = np.zeros((20, 20, 3), dtype=np.uint8)
+    template[:] = (40, 150, 230)
+    source = np.zeros((60, 80, 3), dtype=np.uint8)
+    source[:] = (20, 20, 20)
+    source[20:40, 30:50] = template
+    sampled_color = bgr_to_hex_color((40, 150, 230))
+
+    match = find_template(
+        source,
+        template,
+        threshold=0.8,
+        color_check=sampled_color,
+        color_scope="search",
+        min_color_ratio=0.05,
+        color_dominance=1.2,
+    )
+
+    assert match.found
+    assert match.color_ratio > 0.05
 
 
 def test_read_and_write_image_support_chinese_paths(tmp_path) -> None:
@@ -173,6 +221,11 @@ def test_image_find_step_toml_writes_non_default_options(tmp_path) -> None:
             max_scale=1.1,
             scale_step=0.02,
             match_mode="color",
+            color_check="gold",
+            color_scope="search",
+            color_region="10%,20%,30%,40%",
+            min_color_ratio=0.18,
+            color_dominance=1.25,
         ),
     )
 
@@ -185,6 +238,11 @@ def test_image_find_step_toml_writes_non_default_options(tmp_path) -> None:
         "max_scale = 1.1\n"
         "scale_step = 0.02\n"
         'match_mode = "color"\n'
+        'color_check = "gold"\n'
+        'color_scope = "search"\n'
+        'color_region = "10%,20%,30%,40%"\n'
+        "min_color_ratio = 0.18\n"
+        "color_dominance = 1.25\n"
     )
     loaded = load_image_find_step(path)
 
@@ -193,6 +251,11 @@ def test_image_find_step_toml_writes_non_default_options(tmp_path) -> None:
     assert loaded.loop_count == 3
     assert loaded.interval_ms == 250
     assert loaded.match_mode == "color"
+    assert loaded.color_check == "gold"
+    assert loaded.color_scope == "search"
+    assert loaded.color_region == "10%,20%,30%,40%"
+    assert loaded.min_color_ratio == 0.18
+    assert loaded.color_dominance == 1.25
 
 
 def test_image_find_step_toml_accepts_retry_aliases(tmp_path) -> None:
