@@ -1,0 +1,274 @@
+[workflow]
+name = "不思议之战"
+run_count = 10
+room_flow = "room"
+ready_flow = "game"
+ready_step = "start_game"
+close_process_before_room = "War3.exe"
+pre_room_confirm_steps = ["kk_等待超时.toml"]
+room_retry_error_contains = [
+  "direct_password_box",
+  "room_password_box",
+  "Neither 2a password dialog nor 2b existing-room prompt",
+]
+order = ["game", "attribute", "invasion", "save"]
+
+[flows]
+room = "kk_创建密码房间.toml"
+game = "kk_war3_游戏开始.toml"
+attribute = "kk_war3_修改属性_10_1.toml"
+invasion = "kk_war3_异界入侵_11_1.toml"
+save = "kk_war3_存档流程.toml"
+
+[params]
+run_count = 10
+game_start_to_war3_switch_delay_ms = 10000
+game_load_after_war3_switch_delay_ms = 25000
+difficulty_image = "难度49_4.png"
+after_difficulty_delay_ms = 3500
+after_tower_delay_ms = 2000
+card_pick_delay_ms = 1000
+after_cards_delay_ms = 3000
+after_magic_delay_ms = 500
+courage_delay_ms = 300
+after_courage_page_delay_ms = 300
+after_f1_delay_ms = 500
+clear_confirm_delay_minutes = 30
+cg_yj = true
+yj_times = 10
+lab_time = 30
+discard_all = false
+choose_gold = true
+replace_gold = false
+skip_open = false
+wanjie_rounds = 15
+next_floor_delay_ms = 3000
+select_delay_ms = 300
+tie_break = "left"
+enable_star_stone = true
+enable_ss = true
+enable_double_ss = false
+enable_sss = false
+open_shop = true
+item_k = true
+item_pz = false
+item_nd = true
+item_xy = true
+item_yqh = true
+item_gz = false
+after_npc2_delay_ms = 5000
+huashan_wait_ms = 30000
+
+[param_meta.run_count]
+label = "执行次数"
+type = "int"
+exposed = true
+group = "基础"
+description = "开始游戏到结束游戏算一轮，达到次数后停止。"
+
+[param_meta.game_start_to_war3_switch_delay_ms]
+label = "开始后切换 War3 等待"
+type = "int"
+unit = "ms"
+description = "点击平台开始游戏后，等待多少毫秒再查找 War3 窗口。"
+
+[param_meta.game_load_after_war3_switch_delay_ms]
+label = "War3 加载等待"
+type = "int"
+unit = "ms"
+description = "切换到 War3 后等待游戏画面加载的时间。"
+
+[param_meta.difficulty_image]
+label = "难度选择图片"
+type = "image"
+exposed = true
+group = "游戏开始"
+description = "默认使用难度 49 图片；外部程序可传模板图片文件名、相对路径或绝对路径。"
+
+[param_meta.after_difficulty_delay_ms]
+label = "选择难度后延迟"
+type = "int"
+unit = "ms"
+
+[param_meta.after_tower_delay_ms]
+label = "点击魔塔后延迟"
+type = "int"
+unit = "ms"
+
+[param_meta.card_pick_delay_ms]
+label = "选卡间隔"
+type = "int"
+unit = "ms"
+
+[param_meta.after_cards_delay_ms]
+label = "选卡完成延迟"
+type = "int"
+unit = "ms"
+
+[param_meta.after_magic_delay_ms]
+label = "魔化点击延迟"
+type = "int"
+unit = "ms"
+
+[param_meta.courage_delay_ms]
+label = "勇气点击间隔"
+type = "int"
+unit = "ms"
+
+[param_meta.after_courage_page_delay_ms]
+label = "勇气翻页延迟"
+type = "int"
+unit = "ms"
+
+[param_meta.after_f1_delay_ms]
+label = "F1 后延迟"
+type = "int"
+unit = "ms"
+
+[param_meta.clear_confirm_delay_minutes]
+label = "通关计时"
+type = "int"
+unit = "minute"
+exposed = true
+group = "基础"
+description = "开始游戏流程完成后设置时间锚点，到时间后允许通关流程继续。"
+
+[param_meta.cg_yj]
+label = "挑战异界入侵"
+type = "bool"
+exposed = true
+group = "异界入侵"
+
+[param_meta.yj_times]
+label = "异界入侵次数"
+type = "int"
+group = "异界入侵"
+
+[param_meta.lab_time]
+label = "实验室时间"
+type = "int"
+unit = "second"
+exposed = true
+group = "存档"
+
+[param_meta.discard_all]
+label = "塔罗会都不要"
+type = "bool"
+exposed = true
+group = "塔罗会"
+
+[param_meta.choose_gold]
+label = "塔罗会金色"
+type = "bool"
+exposed = true
+group = "塔罗会"
+
+[param_meta.replace_gold]
+label = "塔罗会替换金色"
+type = "bool"
+exposed = true
+group = "塔罗会"
+
+[param_meta.skip_open]
+label = "跳过进入动作"
+type = "bool"
+description = "给子流程单独调用时使用；存档流程内部会按需要覆盖。"
+
+[param_meta.wanjie_rounds]
+label = "万界楼层数"
+type = "int"
+
+group = "万界楼"
+
+[param_meta.next_floor_delay_ms]
+label = "下一层后延迟"
+type = "int"
+unit = "ms"
+
+[param_meta.select_delay_ms]
+label = "装备选择延迟"
+type = "int"
+unit = "ms"
+
+[param_meta.tie_break]
+label = "同分选择"
+type = "string"
+options = ["left", "right"]
+
+group = "万界楼"
+
+[param_meta.enable_star_stone]
+label = "优先星石"
+type = "bool"
+exposed = true
+group = "万界楼"
+
+[param_meta.enable_ss]
+label = "优先SS"
+type = "bool"
+exposed = true
+group = "万界楼"
+
+[param_meta.enable_double_ss]
+label = "优先双字SS"
+type = "bool"
+exposed = true
+group = "万界楼"
+
+[param_meta.enable_sss]
+label = "优先SSS词条"
+type = "bool"
+exposed = true
+group = "万界楼"
+
+[param_meta.open_shop]
+label = "打开黑市商店"
+type = "bool"
+exposed = true
+group = "黑市商店"
+
+[param_meta.item_k]
+label = "购买钥匙"
+type = "bool"
+exposed = true
+group = "黑市商店"
+
+[param_meta.item_pz]
+label = "购买实验室凭证"
+type = "bool"
+exposed = false
+group = "黑市商店"
+
+[param_meta.item_nd]
+label = "购买扭蛋券"
+type = "bool"
+exposed = true
+group = "黑市商店"
+
+[param_meta.item_xy]
+label = "购买许愿券"
+type = "bool"
+exposed = true
+group = "黑市商店"
+
+[param_meta.item_yqh]
+label = "购买邀请函"
+type = "bool"
+exposed = true
+group = "黑市商店"
+
+[param_meta.item_gz]
+label = "购买商店罐子"
+type = "bool"
+exposed = false
+group = "黑市商店"
+
+[param_meta.after_npc2_delay_ms]
+label = "NPC2 后延迟"
+type = "int"
+unit = "ms"
+
+[param_meta.huashan_wait_ms]
+label = "华山论剑等待"
+type = "int"
+unit = "ms"

@@ -35,6 +35,7 @@ from scripts.image_step_runner import (
 from war3_tool.automation import (  # noqa: E402
     ImageAutomation,
     StepRunner,
+    step_from_toml,
 )
 from war3_tool.tools.image_finder.service import (  # noqa: E402
     resolve_template_image_dir,
@@ -137,6 +138,10 @@ def main() -> None:
     room_flow_key = _required_workflow_key(workflow_control, "room_flow")
     ready_flow_key = _required_workflow_key(workflow_control, "ready_flow")
     ready_step_id = _required_workflow_key(workflow_control, "ready_step")
+    pre_room_confirm_steps = _workflow_file_list(
+        workflow_control.get("pre_room_confirm_steps"),
+        workflow["_workflow_dir"],
+    )
     _require_flow_path(flow_paths, room_flow_key)
     _require_flow_path(flow_paths, ready_flow_key)
     room_flow_config = _read_flow_config(flow_paths[room_flow_key])
@@ -184,6 +189,7 @@ def main() -> None:
             room_debug_dir=Path(args.room_debug_dir),
             game_debug_dir=Path(args.game_debug_dir),
             close_process_name=str(workflow_control.get("close_process_before_room") or ""),
+            pre_room_confirm_steps=pre_room_confirm_steps,
             retry_error_contains=_string_list(workflow_control.get("room_retry_error_contains")),
         )
 
@@ -224,6 +230,7 @@ def _ensure_room_ready(
     room_debug_dir: Path,
     game_debug_dir: Path,
     close_process_name: str,
+    pre_room_confirm_steps: list[Path],
     retry_error_contains: list[str],
 ) -> ImageAutomation:
     if _ready_step_visible(
@@ -249,6 +256,7 @@ def _ensure_room_ready(
         retry_wait_s=map_download_wait,
         room_flow_config=room_flow_config,
         close_process_name=close_process_name,
+        pre_room_confirm_steps=pre_room_confirm_steps,
         retry_error_contains=retry_error_contains,
     )
     print(f"[chain] room ready via branch={branch}")
@@ -291,6 +299,18 @@ def _parse_flow_overrides(values: list[str], workflow_dir) -> dict[str, Path]:
             raise ValueError(f"Invalid --flow value, expected ID=PATH: {value}")
         overrides[name] = _resolve_workflow_file(raw_path, workflow_dir)
     return overrides
+
+
+def _workflow_file_list(raw_value: object, workflow_dir) -> list[Path]:
+    if raw_value in (None, ""):
+        return []
+    values = raw_value if isinstance(raw_value, list) else [raw_value]
+    paths: list[Path] = []
+    for value in values:
+        if value in (None, ""):
+            continue
+        paths.append(_resolve_workflow_file(str(value), workflow_dir))
+    return paths
 
 
 def _resolve_workflow_file(raw_path: str, workflow_dir) -> Path:
@@ -371,6 +391,7 @@ def _run_create_room_with_retry(
     retry_wait_s: float,
     room_flow_config: dict[str, str],
     close_process_name: str,
+    pre_room_confirm_steps: list[Path],
     retry_error_contains: list[str],
 ) -> str:
     attempts = max(1, retry_count)
@@ -378,6 +399,12 @@ def _run_create_room_with_retry(
     for attempt in range(1, attempts + 1):
         _close_process_before_room_creation(close_process_name)
         _switch_to_room_window(automation, room_flow_config)
+        _click_pre_room_confirm_steps(
+            automation,
+            pre_room_confirm_steps,
+            template_dir=template_dir,
+            debug_dir=debug_dir,
+        )
         print(f"[chain] create room attempt {attempt}/{attempts}")
         try:
             return run_create_password_room(
@@ -409,6 +436,33 @@ def _close_process_before_room_creation(process_name: str) -> None:
     print(f"[chain] {process_name} exists before room creation, force closing")
     if not _kill_process_by_name(process_name):
         raise RuntimeError(f"Failed to close {process_name} before room creation.")
+
+
+def _click_pre_room_confirm_steps(
+    automation: ImageAutomation,
+    step_paths: list[Path],
+    *,
+    template_dir: Path,
+    debug_dir: Path,
+) -> None:
+    for step_path in step_paths:
+        step = step_from_toml(step_path, template_dir=template_dir, action="click")
+        result = automation.find(step.target)
+        preview_path = automation.save_preview(
+            result,
+            debug_dir / f"pre_room_{step.id}_probe.png",
+        )
+        if not result.found:
+            print(
+                f"[chain] pre-room confirm skipped: {step.id}, "
+                f"confidence={result.match.confidence:.3f}, preview={preview_path}"
+            )
+            continue
+        print(
+            f"[chain] pre-room confirm found: {step.id}, "
+            f"confidence={result.match.confidence:.3f}"
+        )
+        automation.click(step.target, button=step.button, settle_ms=step.click_settle_ms)
 
 
 def _switch_to_room_window(
