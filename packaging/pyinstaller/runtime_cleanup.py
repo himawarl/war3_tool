@@ -1,0 +1,3 @@
+from war3_tool.core.pyinstaller_cleanup import register_pyinstaller_temp_cleanup
+
+register_pyinstaller_temp_cleanup()

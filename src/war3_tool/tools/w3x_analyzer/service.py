@@ -19,6 +19,8 @@ class AnalysisSummary:
     export_modes: tuple[str, ...]
     slk_item_count: int
     custom_item_count: int
+    mall_item_count: int
+    mall_item_unsupported_count: int
     error: str | None = None
 
     @property
@@ -83,6 +85,8 @@ def run_batch(
                 export_modes=tuple(raw_summary.get("export_modes") or ()),
                 slk_item_count=int(raw_summary["slk_item_count"]),
                 custom_item_count=int(raw_summary["custom_item_count"]),
+                mall_item_count=int(raw_summary.get("mall_item_count", 0)),
+                mall_item_unsupported_count=int(raw_summary.get("mall_item_unsupported_count", 0)),
             )
             if on_log is not None:
                 on_log(format_success(summary))
@@ -94,6 +98,8 @@ def run_batch(
                 export_modes=selected_modes,
                 slk_item_count=0,
                 custom_item_count=0,
+                mall_item_count=0,
+                mall_item_unsupported_count=0,
                 error=str(exc),
             )
             if on_log is not None:
@@ -108,11 +114,13 @@ def run_batch(
 
 def format_success(summary: AnalysisSummary) -> str:
     outputs = ", ".join(summary.export_modes) if summary.export_modes else "无"
-    return (
-        f"完成：{summary.output_dir}\n"
-        f"导出：{outputs}\n"
-        f"物品：SLK {summary.slk_item_count} 个，自定义 {summary.custom_item_count} 个"
+    item_line = (
+        f"物品：SLK {summary.slk_item_count} 个，"
+        f"自定义 {summary.custom_item_count} 个，商城 {summary.mall_item_count} 个"
     )
+    if summary.mall_item_unsupported_count:
+        item_line += f"，未解析商城来源 {summary.mall_item_unsupported_count} 个"
+    return f"完成：{summary.output_dir}\n导出：{outputs}\n{item_line}"
 
 
 def format_failure(summary: AnalysisSummary) -> str:

@@ -4,7 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from war3_tool.tools.w3x_analyzer.analyzer import MPQ, MPQ_FILE_EXISTS
+from war3_tool.tools.w3x_analyzer.analyzer import (
+    MPQ,
+    MPQ_FILE_EXISTS,
+    detect_unsupported_mall_sources,
+    extract_mall_items_from_text,
+)
 from war3_tool.tools.w3x_analyzer.service import discover_maps, normalize_map_paths
 
 
@@ -60,3 +65,41 @@ def test_mpq_read_block_reads_small_uncompressed_file_without_sector_table() -> 
     mpq.block_table = [(0, 1, 1, MPQ_FILE_EXISTS)]
 
     assert mpq.read_block(0) == b"a"
+
+
+def test_extract_mall_items_from_text_finds_platform_keys_and_calls() -> None:
+    rows: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str, str, str]] = set()
+    source = """
+    call DzAPI_Map_HasMallItem(Player(0), "UB11")
+    set key = "平台商城-时间-VIPB12"
+    call RPGBillingGetItem(Player(0), "UB27")
+    """
+
+    extract_mall_items_from_text(source, rows, seen, source="war3map.j")
+
+    assert [(row["id"], row["kind"]) for row in rows] == [
+        ("VIPB12", "time"),
+        ("UB11", "script_call"),
+        ("UB27", "script_call"),
+    ]
+
+
+def test_detect_unsupported_mall_sources_reports_j2b_script() -> None:
+    sources = detect_unsupported_mall_sources(
+        None,
+        ["war3map.bin"],
+        {"war3map.bin": b"2SAJ\x00\x01encrypted"},
+    )
+
+    assert sources == [
+        {
+            "source": "war3map.bin",
+            "block": "",
+            "format": "j2b",
+            "size": 15,
+            "reason": (
+                "2SAJ encrypted script is not currently decoded; mall item ids may be inside it."
+            ),
+        }
+    ]

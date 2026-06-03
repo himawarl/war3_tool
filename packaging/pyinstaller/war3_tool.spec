@@ -32,6 +32,7 @@ selected_tool_ids = requested_tool_ids or available_tool_ids
 tool_hiddenimports = []
 for tool_id in selected_tool_ids:
     tool_hiddenimports += collect_submodules(f"war3_tool.tools.{tool_id}")
+tool_hiddenimports.append("war3_tool.core.pyinstaller_cleanup")
 
 excluded_tool_imports = [
     f"war3_tool.tools.{tool_id}"
@@ -50,7 +51,7 @@ a = Analysis(
     hiddenimports=tool_hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=[str(Path(SPECPATH) / "runtime_cleanup.py")],
     excludes=excluded_tool_imports,
     noarchive=False,
     optimize=0,

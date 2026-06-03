@@ -21,9 +21,17 @@ if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
 hiddenimports = [
+    "war3_tool.core.pyinstaller_cleanup",
     "scripts.create_password_room_flow",
     "scripts.image_step_runner",
     *collect_submodules("pynput"),
+]
+
+excluded_imports = [
+    "NodeGraphQt",
+    "PySide6",
+    "war3_tool.app",
+    "war3_tool.ui",
 ]
 
 
@@ -35,8 +43,8 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
-    excludes=[],
+    runtime_hooks=[str(Path(SPECPATH) / "runtime_cleanup.py")],
+    excludes=excluded_imports,
     noarchive=False,
     optimize=0,
 )

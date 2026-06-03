@@ -1,5 +1,6 @@
 # ruff: noqa: E501, I001, N801, N802, N803, N806
 import argparse
+import base64
 import bz2
 import csv
 import collections
@@ -13,10 +14,18 @@ import sys
 import zlib
 from pathlib import Path
 
+from war3_tool.tools.w3x_analyzer.lua_bytecode import (
+    annotate_instruction,
+    flatten_protos,
+    parse_chunk,
+)
+
 
 MASK32 = 0xFFFFFFFF
 PACKAGE_DIR = Path(__file__).resolve().parent
-PROJECT_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else PACKAGE_DIR.parent
+PROJECT_DIR = (
+    Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else PACKAGE_DIR.parent
+)
 DEFAULT_OUTPUT_ROOT = PROJECT_DIR / "asserts" / "w3x"
 EXPORT_MODES = ("all", "json", "csv", "extract")
 EXPORT_OUTPUTS = ("json", "csv", "extract")
@@ -36,6 +45,40 @@ MPQ_FILE_ENCRYPTED = 0x00010000
 MPQ_FILE_FIX_KEY = 0x00020000
 MPQ_FILE_SINGLE_UNIT = 0x01000000
 MPQ_FILE_EXISTS = 0x80000000
+J2B_MAGIC = b"2SAJ"
+MALL_KEY_PREFIXES = ("平台商城-时间-", "平台商城-次数-")
+MALL_ITEM_FUNCTIONS = {
+    "platformHasItem",
+    "platformGetItem",
+    "platformConsumeItem",
+    "DzAPI_Map_HasMallItem",
+    "DzAPI_Map_GetMallItemCount",
+    "DzAPI_Map_ConsumeMallItem",
+    "RPGBillingHasItem",
+    "RPGBillingGetItem",
+    "EXNetUseItem",
+}
+MALL_ID_RE = re.compile(r"^(?:UB|UR|SSR|SR|TG|VIPB|Item_)[A-Za-z0-9_:-]+$")
+COMMON_CODE_NAMES = {
+    "",
+    "Game",
+    "Score",
+    "ScoreTable",
+    "ScoreUI",
+    "ac",
+    "common",
+    "event",
+    "json",
+    "kvLoad",
+    "kvSave",
+    "number",
+    "object",
+    "player",
+    "require",
+    "self",
+    "table",
+    "war3",
+}
 
 
 COMMON_WAR3_FILES = [
@@ -144,7 +187,11 @@ def normalize_export_modes(modes):
 
 def normalize_export_mode(mode):
     modes = normalize_export_modes(mode)
-    return "all" if modes == set(EXPORT_OUTPUTS) else ",".join(item for item in EXPORT_OUTPUTS if item in modes)
+    return (
+        "all"
+        if modes == set(EXPORT_OUTPUTS)
+        else ",".join(item for item in EXPORT_OUTPUTS if item in modes)
+    )
 
 
 def build_crypt_table():
@@ -257,14 +304,108 @@ class Huffman:
 
 # PKWARE DCL "explode" decoder. The tables are a direct Python translation of
 # zlib's public-domain contrib/blast decoder by Mark Adler.
-LITCODE = Huffman([
-    11, 124, 8, 7, 28, 7, 188, 13, 76, 4, 10, 8, 12, 10, 12, 10, 8, 23, 8,
-    9, 7, 6, 7, 8, 7, 6, 55, 8, 23, 24, 12, 11, 7, 9, 11, 12, 6, 7, 22, 5,
-    7, 24, 6, 11, 9, 6, 7, 22, 7, 11, 38, 7, 9, 8, 25, 11, 8, 11, 9, 12,
-    8, 12, 5, 38, 5, 38, 5, 11, 7, 5, 6, 21, 6, 10, 53, 8, 7, 24, 10, 27,
-    44, 253, 253, 253, 252, 252, 252, 13, 12, 45, 12, 45, 12, 61, 12, 45,
-    44, 173,
-])
+LITCODE = Huffman(
+    [
+        11,
+        124,
+        8,
+        7,
+        28,
+        7,
+        188,
+        13,
+        76,
+        4,
+        10,
+        8,
+        12,
+        10,
+        12,
+        10,
+        8,
+        23,
+        8,
+        9,
+        7,
+        6,
+        7,
+        8,
+        7,
+        6,
+        55,
+        8,
+        23,
+        24,
+        12,
+        11,
+        7,
+        9,
+        11,
+        12,
+        6,
+        7,
+        22,
+        5,
+        7,
+        24,
+        6,
+        11,
+        9,
+        6,
+        7,
+        22,
+        7,
+        11,
+        38,
+        7,
+        9,
+        8,
+        25,
+        11,
+        8,
+        11,
+        9,
+        12,
+        8,
+        12,
+        5,
+        38,
+        5,
+        38,
+        5,
+        11,
+        7,
+        5,
+        6,
+        21,
+        6,
+        10,
+        53,
+        8,
+        7,
+        24,
+        10,
+        27,
+        44,
+        253,
+        253,
+        253,
+        252,
+        252,
+        252,
+        13,
+        12,
+        45,
+        12,
+        45,
+        12,
+        61,
+        12,
+        45,
+        44,
+        173,
+    ]
+)
 LENCODE = Huffman([2, 35, 36, 53, 38, 23])
 DISTCODE = Huffman([2, 20, 53, 230, 247, 151, 248])
 LEN_BASE = [3, 2, 4, 5, 6, 7, 8, 9, 10, 12, 16, 24, 40, 72, 136, 264]
@@ -358,7 +499,7 @@ class MPQ:
         self.path = path
         with open(path, "rb") as f:
             self.data = f.read()
-        self.header_offset = self.data.find(b"MPQ\x1A")
+        self.header_offset = self.data.find(b"MPQ\x1a")
         if self.header_offset < 0:
             raise ValueError("MPQ header not found")
         self._parse_header()
@@ -367,7 +508,17 @@ class MPQ:
     def _parse_header(self):
         base = self.header_offset
         fields = struct.unpack_from("<4sIIHHIIII", self.data, base)
-        magic, header_size, archive_size, version, block_shift, hash_pos, block_pos, hash_count, block_count = fields
+        (
+            magic,
+            header_size,
+            archive_size,
+            version,
+            block_shift,
+            hash_pos,
+            block_pos,
+            hash_count,
+            block_count,
+        ) = fields
         self.header_size = header_size
         self.archive_size = archive_size
         self.version = version
@@ -386,12 +537,16 @@ class MPQ:
             raise ValueError("MPQ hash table outside archive")
         if b_off + b_size > len(self.data):
             raise ValueError("MPQ block table outside archive")
-        h_data = decrypt_table(self.data[h_off:h_off + h_size], "(hash table)")
-        b_data = decrypt_table(self.data[b_off:b_off + b_size], "(block table)")
-        self.hash_table = [self.HASH_ENTRY.unpack_from(h_data, i * self.HASH_ENTRY.size)
-                           for i in range(self.hash_count)]
-        self.block_table = [self.BLOCK_ENTRY.unpack_from(b_data, i * self.BLOCK_ENTRY.size)
-                            for i in range(self.block_count)]
+        h_data = decrypt_table(self.data[h_off : h_off + h_size], "(hash table)")
+        b_data = decrypt_table(self.data[b_off : b_off + b_size], "(block table)")
+        self.hash_table = [
+            self.HASH_ENTRY.unpack_from(h_data, i * self.HASH_ENTRY.size)
+            for i in range(self.hash_count)
+        ]
+        self.block_table = [
+            self.BLOCK_ENTRY.unpack_from(b_data, i * self.BLOCK_ENTRY.size)
+            for i in range(self.block_count)
+        ]
 
     def _table_offset(self, table_pos):
         offset = self.header_offset + table_pos
@@ -418,7 +573,7 @@ class MPQ:
         file_pos, comp_size, file_size, flags = self.block_table[block_index]
         if not flags & MPQ_FILE_EXISTS:
             return None
-        raw = self.data[self.header_offset + file_pos:self.header_offset + file_pos + comp_size]
+        raw = self.data[self.header_offset + file_pos : self.header_offset + file_pos + comp_size]
         encrypted = bool(flags & MPQ_FILE_ENCRYPTED)
         single_unit = bool(flags & MPQ_FILE_SINGLE_UNIT)
         compressed = bool(flags & (MPQ_FILE_COMPRESS | MPQ_FILE_IMPLODE))
@@ -493,41 +648,47 @@ def parse_w3_object_ids(blob, extended_mod_header=False):
     if not blob:
         return []
     pos = 0
-    version, = struct.unpack_from("<I", blob, pos)
+    (version,) = struct.unpack_from("<I", blob, pos)
     pos += 4
     ids = []
     for table_name in ("original", "custom"):
         if pos + 4 > len(blob):
             break
-        count, = struct.unpack_from("<I", blob, pos)
+        (count,) = struct.unpack_from("<I", blob, pos)
         pos += 4
         for _ in range(count):
             if pos + 12 > len(blob):
                 return ids
-            old_id = blob[pos:pos + 4].decode("latin1")
-            new_id = blob[pos + 4:pos + 8].decode("latin1")
-            mod_count, = struct.unpack_from("<I", blob, pos + 8)
+            old_id = blob[pos : pos + 4].decode("latin1")
+            new_id = blob[pos + 4 : pos + 8].decode("latin1")
+            (mod_count,) = struct.unpack_from("<I", blob, pos + 8)
             pos += 12
-            item = {"table": table_name, "old": old_id, "new": new_id, "mods": mod_count, "modifications": []}
+            item = {
+                "table": table_name,
+                "old": old_id,
+                "new": new_id,
+                "mods": mod_count,
+                "modifications": [],
+            }
             ids.append(item)
             for _ in range(mod_count):
                 if pos + 12 > len(blob):
                     return ids
-                mod_id = blob[pos:pos + 4].decode("latin1")
+                mod_id = blob[pos : pos + 4].decode("latin1")
                 if extended_mod_header:
                     var_type, level, data_ptr = struct.unpack_from("<III", blob, pos + 4)
                     pos += 16
                 else:
-                    var_type, = struct.unpack_from("<I", blob, pos + 4)
+                    (var_type,) = struct.unpack_from("<I", blob, pos + 4)
                     pos += 8
                 if var_type == 0:  # int
-                    value, = struct.unpack_from("<i", blob, pos)
+                    (value,) = struct.unpack_from("<i", blob, pos)
                     pos += 4
                 elif var_type == 1:  # real
-                    value, = struct.unpack_from("<f", blob, pos)
+                    (value,) = struct.unpack_from("<f", blob, pos)
                     pos += 4
                 elif var_type == 2:  # unreal
-                    value, = struct.unpack_from("<f", blob, pos)
+                    (value,) = struct.unpack_from("<f", blob, pos)
                     pos += 4
                 elif var_type == 3:  # string
                     end = blob.find(b"\x00", pos)
@@ -537,9 +698,11 @@ def parse_w3_object_ids(blob, extended_mod_header=False):
                     pos = end + 1
                 else:
                     return ids
-                end_raw = blob[pos:pos + 4].decode("latin1", errors="replace")
+                end_raw = blob[pos : pos + 4].decode("latin1", errors="replace")
                 pos += 4  # end rawcode
-                item["modifications"].append({"field": mod_id, "type": var_type, "value": value, "end": end_raw})
+                item["modifications"].append(
+                    {"field": mod_id, "type": var_type, "value": value, "end": end_raw}
+                )
     return ids
 
 
@@ -600,7 +763,9 @@ def safe_archive_path(name):
     for part in re.split(r"[\\/]+", name):
         if not part or part in (".", ".."):
             continue
-        cleaned = "".join(ch if ch in string.printable and ch not in '<>:"|?*' else "_" for ch in part)
+        cleaned = "".join(
+            ch if ch in string.printable and ch not in '<>:"|?*' else "_" for ch in part
+        )
         parts.append(cleaned)
     return os.path.join(*parts) if parts else None
 
@@ -622,11 +787,11 @@ def infer_extension(blob):
         return ".mdx"
     if blob.startswith(b"BLP1") or blob.startswith(b"BLP2"):
         return ".blp"
-    if blob.startswith(b"2SAJ"):
+    if blob.startswith(J2B_MAGIC):
         return ".j2b"
     if blob.startswith(b"HM3W"):
         return ".w3e"
-    if blob.startswith(b"MPQ\x1A"):
+    if blob.startswith(b"MPQ\x1a"):
         return ".mpq"
     if blob.startswith(b"\x89PNG\r\n\x1a\n"):
         return ".png"
@@ -713,9 +878,7 @@ def parse_slk(blob):
 
 def parse_slk_ids(blob, id_column):
     return [
-        str(row[id_column])
-        for row in parse_slk(blob)
-        if id_column in row and str(row[id_column])
+        str(row[id_column]) for row in parse_slk(blob) if id_column in row and str(row[id_column])
     ]
 
 
@@ -806,20 +969,22 @@ def merge_item_names(item_rows, string_rows):
             continue
         strings = string_rows.get(item_id, {})
         name = strings.get("Name") or strings.get("Tip") or row.get("Name") or ""
-        items.append({
-            "id": item_id,
-            "name": name,
-            "clean_name": clean_war3_text(name),
-            "tip": strings.get("Tip", ""),
-            "description": strings.get("Description", ""),
-            "ubertip": strings.get("Ubertip", ""),
-            "class": row.get("class", ""),
-            "level": row.get("Level", ""),
-            "goldcost": row.get("goldcost", ""),
-            "lumbercost": row.get("lumbercost", ""),
-            "file": row.get("file", ""),
-            "abilList": row.get("abilList", ""),
-        })
+        items.append(
+            {
+                "id": item_id,
+                "name": name,
+                "clean_name": clean_war3_text(name),
+                "tip": strings.get("Tip", ""),
+                "description": strings.get("Description", ""),
+                "ubertip": strings.get("Ubertip", ""),
+                "class": row.get("class", ""),
+                "level": row.get("Level", ""),
+                "goldcost": row.get("goldcost", ""),
+                "lumbercost": row.get("lumbercost", ""),
+                "file": row.get("file", ""),
+                "abilList": row.get("abilList", ""),
+            }
+        )
     return items
 
 
@@ -834,6 +999,272 @@ def add_names_to_custom_items(custom_items, slk_items):
         item["name"] = info.get("name", "")
         item["clean_name"] = info.get("clean_name", "")
     return custom_items
+
+
+def looks_like_encoded_lua(raw):
+    if not raw or not raw.startswith(b"G0x1YVQ"):
+        return False
+    try:
+        decoded = base64.b64decode(raw, validate=False)
+    except Exception:
+        return False
+    return decoded.startswith(b"\x1bLua")
+
+
+def decode_encoded_lua(raw):
+    return base64.b64decode(raw, validate=False)
+
+
+def extract_binary_strings(blob, min_length=3):
+    strings = []
+    seen = set()
+    for match in re.finditer(
+        rb"[\x20-\x7e\x80-\xff]{" + str(min_length).encode("ascii") + rb",}", blob
+    ):
+        text = match.group(0).decode("utf-8", errors="ignore").strip()
+        if len(text) < min_length or text in seen:
+            continue
+        seen.add(text)
+        strings.append(text)
+    return strings
+
+
+def mall_item_id_from_key(value):
+    text = str(value or "").strip()
+    for prefix in MALL_KEY_PREFIXES:
+        if text.startswith(prefix):
+            return text[len(prefix) :].strip(), "time" if "时间" in prefix else "count"
+    return text, ""
+
+
+def is_mall_item_id(value):
+    item_id, _kind = mall_item_id_from_key(value)
+    if not item_id or len(item_id) > 64:
+        return False
+    return bool(MALL_ID_RE.match(item_id))
+
+
+def clean_mall_item_name(value):
+    name = clean_war3_text(value)
+    if not name:
+        return ""
+    name = name.replace("\r", " ").replace("\n", " ").strip()
+    name = re.sub(r"\s+", " ", name)
+    return name
+
+
+def is_probable_mall_item_name(value):
+    name = clean_mall_item_name(value)
+    if not name:
+        return False
+    if name in COMMON_CODE_NAMES or is_mall_item_id(name):
+        return False
+    if len(name) > 120:
+        return False
+    if name.startswith(("@", "<")):
+        return False
+    if "\\" in name or "/" in name or name.lower().endswith((".blp", ".mdx", ".mdl", ".lua")):
+        return False
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        return False
+    return True
+
+
+def collect_proto_lookup(chunk):
+    return {path: proto for path, proto in flatten_protos(chunk["proto"])}
+
+
+def proto_constants_text(proto):
+    return [
+        str(item["value"]) for item in proto.get("constants", []) if item.get("value") is not None
+    ]
+
+
+def infer_proto_item_name(path, proto_lookup):
+    if "." not in path:
+        return ""
+    parent_path, raw_index = path.rsplit(".", 1)
+    if not raw_index.isdigit():
+        return ""
+    parent = proto_lookup.get(parent_path)
+    if parent is None:
+        return ""
+    index = int(raw_index)
+    parent_constants = proto_constants_text(parent)
+    candidates = []
+    if index < len(parent_constants):
+        candidates.append(parent_constants[index])
+    if index == 0 and parent_constants:
+        candidates.append(parent_constants[0])
+    for candidate in candidates:
+        if is_probable_mall_item_name(candidate):
+            return clean_mall_item_name(candidate)
+    return ""
+
+
+def append_mall_item(rows, seen, item_id, name="", kind="", source="", block=""):
+    item_id, prefix_kind = mall_item_id_from_key(item_id)
+    if not is_mall_item_id(item_id):
+        return
+    clean_name = clean_mall_item_name(name)
+    key = (item_id, clean_name, kind or prefix_kind, source, str(block))
+    if key in seen:
+        return
+    seen.add(key)
+    rows.append(
+        {
+            "id": item_id,
+            "name": clean_name,
+            "clean_name": clean_name,
+            "kind": kind or prefix_kind,
+            "source": source,
+            "block": str(block),
+        }
+    )
+
+
+def extract_mall_items_from_text(text, rows, seen, source="", block=""):
+    for match in re.finditer(r"平台商城-(时间|次数)-([A-Za-z0-9_:-]+)", text):
+        kind = "time" if match.group(1) == "时间" else "count"
+        append_mall_item(rows, seen, match.group(2), kind=kind, source=source, block=block)
+
+    functions = "|".join(
+        re.escape(item) for item in sorted(MALL_ITEM_FUNCTIONS, key=len, reverse=True)
+    )
+    call_pattern = re.compile(rf"(?:{functions})[^\r\n;]*?['\"]([^'\"]+)['\"]")
+    for match in call_pattern.finditer(text):
+        append_mall_item(rows, seen, match.group(1), kind="script_call", source=source, block=block)
+
+
+def extract_mall_items_from_lua_bytecode(decoded, rows, seen, source="", block=""):
+    try:
+        chunk = parse_chunk(decoded)
+    except Exception:
+        for text in extract_binary_strings(decoded):
+            item_id, kind = mall_item_id_from_key(text)
+            if kind:
+                append_mall_item(rows, seen, item_id, kind=kind, source=source, block=block)
+        return
+
+    proto_lookup = collect_proto_lookup(chunk)
+    for path, proto in proto_lookup.items():
+        inferred_name = infer_proto_item_name(path, proto_lookup)
+        constants = proto.get("constants", [])
+        constant_values = [item.get("value") for item in constants]
+        for value in constant_values:
+            item_id, kind = mall_item_id_from_key(value)
+            if kind:
+                append_mall_item(rows, seen, item_id, inferred_name, kind, source, block)
+
+        code = [annotate_instruction(ins, constants) for ins in proto.get("code", [])]
+        for index, ins in enumerate(code):
+            function_name = ins.get("comment") or ""
+            if function_name not in MALL_ITEM_FUNCTIONS:
+                continue
+            for next_ins in code[index + 1 : index + 6]:
+                candidate = next_ins.get("comment") or ""
+                if is_mall_item_id(candidate):
+                    append_mall_item(
+                        rows, seen, candidate, inferred_name, function_name, source, block
+                    )
+                    break
+
+
+def blob_has_mall_needles(blob):
+    lower = blob.lower()
+    return (
+        b"mallitem" in lower
+        or b"platformhasitem" in lower
+        or b"platformgetitem" in lower
+        or b"rpgbilling" in lower
+        or "平台商城".encode() in blob
+    )
+
+
+def is_j2b_script(blob):
+    return bool(blob and blob.startswith(J2B_MAGIC))
+
+
+def detect_unsupported_mall_sources(mpq, known_files, extracted, max_block_size=20_000_000):
+    sources = []
+    seen_sources = set()
+    seen_fingerprints = set()
+
+    def append_source(source, blob, block=""):
+        fingerprint = (len(blob), blob[:32])
+        if fingerprint in seen_fingerprints:
+            return
+        key = (source, str(block))
+        if key in seen_sources:
+            return
+        seen_sources.add(key)
+        seen_fingerprints.add(fingerprint)
+        sources.append(
+            {
+                "source": source,
+                "block": str(block),
+                "format": "j2b",
+                "size": len(blob),
+                "reason": "2SAJ encrypted script is not currently decoded; mall item ids may be inside it.",
+            }
+        )
+
+    for name in known_files:
+        blob = extracted.get(name)
+        if is_j2b_script(blob):
+            append_source(name, blob)
+
+    if mpq is not None:
+        for block_index, (_file_pos, _comp_size, file_size, _flags) in enumerate(mpq.block_table):
+            if not file_size or file_size > max_block_size:
+                continue
+            try:
+                blob = mpq.read_block(block_index)
+            except Exception:
+                continue
+            if is_j2b_script(blob):
+                append_source(f"block_{block_index:05d}", blob, block=block_index)
+
+    sources.sort(key=lambda item: (item["source"], item["block"]))
+    return sources
+
+
+def extract_mall_items(mpq, known_files, extracted, max_block_size=20_000_000):
+    rows = []
+    seen = set()
+    for name in known_files:
+        blob = extracted.get(name)
+        if not blob:
+            continue
+        if blob_has_mall_needles(blob):
+            text = blob.decode("utf-8", errors="ignore")
+            extract_mall_items_from_text(text, rows, seen, source=name)
+        if looks_like_encoded_lua(blob):
+            extract_mall_items_from_lua_bytecode(decode_encoded_lua(blob), rows, seen, source=name)
+
+    for block_index, (_file_pos, _comp_size, file_size, _flags) in enumerate(mpq.block_table):
+        if not file_size or file_size > max_block_size:
+            continue
+        try:
+            blob = mpq.read_block(block_index)
+        except Exception:
+            continue
+        if not blob:
+            continue
+        source = f"block_{block_index:05d}"
+        if looks_like_encoded_lua(blob):
+            extract_mall_items_from_lua_bytecode(
+                decode_encoded_lua(blob), rows, seen, source=source, block=block_index
+            )
+            continue
+        if blob_has_mall_needles(blob):
+            text = blob.decode("utf-8", errors="ignore")
+            extract_mall_items_from_text(text, rows, seen, source=source, block=block_index)
+
+    rows.sort(
+        key=lambda item: (item["id"], item["name"], item["kind"], item["source"], item["block"])
+    )
+    return rows
 
 
 def collect_known_names(mpq, extra_names=None):
@@ -940,7 +1371,11 @@ def discover_w3x_files(folder):
     if not folder.is_dir():
         raise FileNotFoundError(f"folder not found: {folder}")
     return sorted(
-        [path for path in folder.rglob("*") if path.is_file() and path.suffix.lower() in (".w3x", ".w3m")],
+        [
+            path
+            for path in folder.rglob("*")
+            if path.is_file() and path.suffix.lower() in (".w3x", ".w3m")
+        ],
         key=lambda path: str(path).lower(),
     )
 
@@ -957,20 +1392,24 @@ def analyze_many(
     summaries = []
     for map_path in map_paths:
         try:
-            summaries.append(analyze_w3x(
-                map_path,
-                output_root=output_root,
-                extract_known=extract_known,
-                all_blocks=all_blocks,
-                extra_name_files=extra_name_files,
-                limit=limit,
-                export_mode=export_mode,
-            ))
+            summaries.append(
+                analyze_w3x(
+                    map_path,
+                    output_root=output_root,
+                    extract_known=extract_known,
+                    all_blocks=all_blocks,
+                    extra_name_files=extra_name_files,
+                    limit=limit,
+                    export_mode=export_mode,
+                )
+            )
         except Exception as exc:
-            summaries.append({
-                "map": str(map_path),
-                "error": str(exc),
-            })
+            summaries.append(
+                {
+                    "map": str(map_path),
+                    "error": str(exc),
+                }
+            )
     return summaries
 
 
@@ -981,30 +1420,47 @@ def build_analysis(map_path, extra_name_files=None):
     item_rows = parse_slk(extracted.get("Units\\ItemData.slk"))
     item_strings = parse_object_strings(extracted.get("Units\\ItemStrings.txt"))
     slk_items = merge_item_names(item_rows, item_strings)
-    custom_items = add_names_to_custom_items(parse_w3_object_ids(extracted.get("war3map.w3t")), slk_items)
+    custom_items = add_names_to_custom_items(
+        parse_w3_object_ids(extracted.get("war3map.w3t")), slk_items
+    )
+    mall_items = extract_mall_items(mpq, known_files, extracted)
+    unsupported_mall_sources = detect_unsupported_mall_sources(mpq, known_files, extracted)
     map_name = parse_w3i_map_name(extracted.get("war3map.w3i"))
 
-    return mpq, known_files, {
-        "map": str(map_path),
-        "map_name": map_name,
-        "mpq": {
-            "header_offset": mpq.header_offset,
-            "version": mpq.version,
-            "block_size": mpq.block_size,
-            "hash_entries": mpq.hash_count,
-            "block_entries": mpq.block_count,
+    return (
+        mpq,
+        known_files,
+        {
+            "map": str(map_path),
+            "map_name": map_name,
+            "mpq": {
+                "header_offset": mpq.header_offset,
+                "version": mpq.version,
+                "block_size": mpq.block_size,
+                "hash_entries": mpq.hash_count,
+                "block_entries": mpq.block_count,
+            },
+            "files": {k: (len(v) if v is not None else None) for k, v in extracted.items()},
+            "custom_items": custom_items,
+            "mall_items": {
+                "items": mall_items,
+                "ids": sorted({item["id"] for item in mall_items}),
+                "unsupported_sources": unsupported_mall_sources,
+            },
+            "slk_items": {
+                "source": "Units\\ItemData.slk",
+                "strings_source": "Units\\ItemStrings.txt",
+                "items": slk_items,
+                "ids": [item["id"] for item in slk_items],
+            },
+            "jass_item_ref_counts": extract_jass_item_refs(
+                extracted.get("war3map.j") or extracted.get("scripts\\war3map.j")
+            ),
+            "jass_all_fourcc_counts": extract_all_fourccs(
+                extracted.get("war3map.j") or extracted.get("scripts\\war3map.j")
+            ),
         },
-        "files": {k: (len(v) if v is not None else None) for k, v in extracted.items()},
-        "custom_items": custom_items,
-        "slk_items": {
-            "source": "Units\\ItemData.slk",
-            "strings_source": "Units\\ItemStrings.txt",
-            "items": slk_items,
-            "ids": [item["id"] for item in slk_items],
-        },
-        "jass_item_ref_counts": extract_jass_item_refs(extracted.get("war3map.j") or extracted.get("scripts\\war3map.j")),
-        "jass_all_fourcc_counts": extract_all_fourccs(extracted.get("war3map.j") or extracted.get("scripts\\war3map.j")),
-    }
+    )
 
 
 def analyze_w3x(
@@ -1053,9 +1509,20 @@ def analyze_w3x(
         with analysis_path.open("w", encoding="utf-8") as f:
             json.dump(result, f, ensure_ascii=False, indent=2)
 
-    item_fields = ["id", "clean_name", "name", "class", "level", "goldcost", "lumbercost", "file", "abilList"]
+    item_fields = [
+        "id",
+        "clean_name",
+        "name",
+        "class",
+        "level",
+        "goldcost",
+        "lumbercost",
+        "file",
+        "abilList",
+    ]
     item_csv_path = output_dir / "item_names.csv"
     custom_item_csv_path = output_dir / "custom_items.csv"
+    mall_item_csv_path = output_dir / "mall_items.csv"
     if write_csv_files:
         write_csv(item_csv_path, result["slk_items"]["items"], item_fields)
 
@@ -1070,7 +1537,15 @@ def analyze_w3x(
             }
             for item in result["custom_items"]
         ]
-        write_csv(custom_item_csv_path, custom_rows, ["id", "clean_name", "name", "old", "new", "mods"])
+        write_csv(
+            custom_item_csv_path, custom_rows, ["id", "clean_name", "name", "old", "new", "mods"]
+        )
+        if result["mall_items"]["items"]:
+            write_csv(
+                mall_item_csv_path,
+                result["mall_items"]["items"],
+                ["id", "name", "clean_name", "kind", "source", "block"],
+            )
 
     return {
         "map": str(map_path),
@@ -1081,7 +1556,12 @@ def analyze_w3x(
         "analysis": str(analysis_path) if analysis_path else None,
         "item_csv": str(item_csv_path) if write_csv_files else None,
         "custom_item_csv": str(custom_item_csv_path) if write_csv_files else None,
+        "mall_item_csv": str(mall_item_csv_path)
+        if write_csv_files and result["mall_items"]["items"]
+        else None,
         "custom_item_count": len(result["custom_items"]),
+        "mall_item_count": len(result["mall_items"]["items"]),
+        "mall_item_unsupported_count": len(result["mall_items"]["unsupported_sources"]),
         "slk_item_count": len(result["slk_items"]["items"]),
         "extract": result.get("extract"),
     }
@@ -1093,17 +1573,33 @@ def main():
     ap.add_argument("--folder", help="Recursively analyze all .w3x/.w3m files in this folder")
     ap.add_argument("--json", dest="json_path")
     ap.add_argument("--extract-dir", help="Directory to write decompressed MPQ files")
-    ap.add_argument("--all-blocks", action="store_true",
-                    help="Extract every readable block, using block_XXXXX names when filenames are unknown")
-    ap.add_argument("--names", action="append", default=[],
-                    help="UTF-8 text file with extra archive filenames, one per line")
+    ap.add_argument(
+        "--all-blocks",
+        action="store_true",
+        help="Extract every readable block, using block_XXXXX names when filenames are unknown",
+    )
+    ap.add_argument(
+        "--names",
+        action="append",
+        default=[],
+        help="UTF-8 text file with extra archive filenames, one per line",
+    )
     ap.add_argument("--limit", type=int, help="Limit extracted blocks; useful for testing")
-    ap.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT),
-                    help="Directory for generated analysis data")
-    ap.add_argument("--desktop-output", action="store_true",
-                    help="Write analysis.json and CSV files under output-root/map-name")
-    ap.add_argument("--export-mode", default="all",
-                    help="Desktop output modes: all, json, csv, extract, or comma-separated combinations")
+    ap.add_argument(
+        "--output-root",
+        default=str(DEFAULT_OUTPUT_ROOT),
+        help="Directory for generated analysis data",
+    )
+    ap.add_argument(
+        "--desktop-output",
+        action="store_true",
+        help="Write analysis.json and CSV files under output-root/map-name",
+    )
+    ap.add_argument(
+        "--export-mode",
+        default="all",
+        help="Desktop output modes: all, json, csv, extract, or comma-separated combinations",
+    )
     args = ap.parse_args()
     if args.desktop_output:
         map_paths = discover_w3x_files(args.folder) if args.folder else [args.map]
@@ -1120,7 +1616,11 @@ def main():
             limit=args.limit,
             export_mode=args.export_mode,
         )
-        print(json.dumps(summaries[0] if len(summaries) == 1 else summaries, ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                summaries[0] if len(summaries) == 1 else summaries, ensure_ascii=False, indent=2
+            )
+        )
         return
 
     if not args.map:
@@ -1131,7 +1631,11 @@ def main():
     item_rows = parse_slk(extracted.get("Units\\ItemData.slk"))
     item_strings = parse_object_strings(extracted.get("Units\\ItemStrings.txt"))
     slk_items = merge_item_names(item_rows, item_strings)
-    custom_items = add_names_to_custom_items(parse_w3_object_ids(extracted.get("war3map.w3t")), slk_items)
+    custom_items = add_names_to_custom_items(
+        parse_w3_object_ids(extracted.get("war3map.w3t")), slk_items
+    )
+    mall_items = extract_mall_items(mpq, known_files, extracted)
+    unsupported_mall_sources = detect_unsupported_mall_sources(mpq, known_files, extracted)
 
     result = {
         "map": args.map,
@@ -1144,14 +1648,23 @@ def main():
         },
         "files": {k: (len(v) if v is not None else None) for k, v in extracted.items()},
         "custom_items": custom_items,
+        "mall_items": {
+            "items": mall_items,
+            "ids": sorted({item["id"] for item in mall_items}),
+            "unsupported_sources": unsupported_mall_sources,
+        },
         "slk_items": {
             "source": "Units\\ItemData.slk",
             "strings_source": "Units\\ItemStrings.txt",
             "items": slk_items,
             "ids": [item["id"] for item in slk_items],
         },
-        "jass_item_ref_counts": extract_jass_item_refs(extracted.get("war3map.j") or extracted.get("scripts\\war3map.j")),
-        "jass_all_fourcc_counts": extract_all_fourccs(extracted.get("war3map.j") or extracted.get("scripts\\war3map.j")),
+        "jass_item_ref_counts": extract_jass_item_refs(
+            extracted.get("war3map.j") or extracted.get("scripts\\war3map.j")
+        ),
+        "jass_all_fourcc_counts": extract_all_fourccs(
+            extracted.get("war3map.j") or extracted.get("scripts\\war3map.j")
+        ),
     }
     if args.extract_dir:
         manifest = extract_archive(
@@ -1176,6 +1689,8 @@ def main():
             "mpq": result["mpq"],
             "files": result["files"],
             "custom_item_count": len(result["custom_items"]),
+            "mall_item_count": len(result["mall_items"]["items"]),
+            "mall_item_unsupported_count": len(result["mall_items"]["unsupported_sources"]),
             "slk_item_count": len(result["slk_items"]["ids"]),
             "jass_item_ref_count": len(result["jass_item_ref_counts"]),
             "jass_all_fourcc_count": len(result["jass_all_fourcc_counts"]),

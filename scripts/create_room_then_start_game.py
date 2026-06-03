@@ -170,47 +170,55 @@ def main() -> None:
         activate_on_start=True,
     )
 
+    success_count = 0
+    failure_count = 0
     for round_index in range(1, run_count + 1):
         print(f"[chain] round {round_index}/{run_count} start")
-        password = args.password or _random_password(args.password_length)
-        automation = _ensure_room_ready(
-            automation,
-            room_flow_path=flow_paths[room_flow_key],
-            ready_flow_path=flow_paths[ready_flow_key],
-            template_dir=template_dir,
-            room_flow_config=room_flow_config,
-            ready_flow_config=ready_flow_config,
-            ready_step_id=ready_step_id,
-            param_overrides=param_overrides,
-            password=password,
-            branch_timeout=args.branch_timeout,
-            room_retry_count=args.room_retry_count,
-            map_download_wait=args.map_download_wait,
-            room_debug_dir=Path(args.room_debug_dir),
-            game_debug_dir=Path(args.game_debug_dir),
-            close_process_name=str(workflow_control.get("close_process_before_room") or ""),
-            pre_room_confirm_steps=pre_room_confirm_steps,
-            retry_error_contains=_string_list(workflow_control.get("room_retry_error_contains")),
-        )
-
-        runtime = _FlowRuntime()
-        for flow_key in flow_order:
-            if flow_key == room_flow_key:
-                continue
-            if flow_key not in flow_paths:
-                raise KeyError(f"Unknown workflow flow id: {flow_key}")
-            print(f"[chain] round {round_index}/{run_count}: {flow_key}")
-            automation = _run_action_flow(
+        try:
+            password = args.password or _random_password(args.password_length)
+            automation = _ensure_room_ready(
                 automation,
-                flow_paths[flow_key],
-                template_dir,
-                debug_dir=Path(args.game_debug_dir) / f"round_{round_index}" / flow_key,
+                room_flow_path=flow_paths[room_flow_key],
+                ready_flow_path=flow_paths[ready_flow_key],
+                template_dir=template_dir,
+                room_flow_config=room_flow_config,
+                ready_flow_config=ready_flow_config,
+                ready_step_id=ready_step_id,
                 param_overrides=param_overrides,
-                initial_window_context={},
-                runtime=runtime,
+                password=password,
+                branch_timeout=args.branch_timeout,
+                room_retry_count=args.room_retry_count,
+                map_download_wait=args.map_download_wait,
+                room_debug_dir=Path(args.room_debug_dir),
+                game_debug_dir=Path(args.game_debug_dir),
+                close_process_name=str(workflow_control.get("close_process_before_room") or ""),
+                pre_room_confirm_steps=pre_room_confirm_steps,
+                retry_error_contains=_string_list(workflow_control.get("room_retry_error_contains")),
             )
+
+            runtime = _FlowRuntime()
+            for flow_key in flow_order:
+                if flow_key == room_flow_key:
+                    continue
+                if flow_key not in flow_paths:
+                    raise KeyError(f"Unknown workflow flow id: {flow_key}")
+                print(f"[chain] round {round_index}/{run_count}: {flow_key}")
+                automation = _run_action_flow(
+                    automation,
+                    flow_paths[flow_key],
+                    template_dir,
+                    debug_dir=Path(args.game_debug_dir) / f"round_{round_index}" / flow_key,
+                    param_overrides=param_overrides,
+                    initial_window_context={},
+                    runtime=runtime,
+                )
+        except Exception as exc:  # noqa: BLE001 - one failed round must not stop the loop.
+            failure_count += 1
+            print(f"[chain] round {round_index}/{run_count} failed, continue next round: {exc}")
+            continue
+        success_count += 1
         print(f"[chain] round {round_index}/{run_count} done")
-    print("[chain] all rounds done")
+    print(f"[chain] all rounds done, success={success_count}, failed={failure_count}")
 
 
 def _ensure_room_ready(
