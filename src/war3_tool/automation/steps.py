@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from war3_tool.automation.vision import ImageAutomation, LocatedImage, TemplateTarget
+from war3_tool.automation.vision import ImageAutomation, LocatedImage, SearchRegion, TemplateTarget
 from war3_tool.tools.image_finder.service import load_image_find_step
 
 StepAction = str
@@ -54,11 +54,13 @@ class StepRunner:
         *,
         debug_dir: str | Path = "asserts/debug_previews",
         on_log: Callable[[str], None] | None = None,
+        retry_mouse_region: SearchRegion | None = None,
     ) -> None:
         self.automation = automation
         self.steps = list(steps)
         self.debug_dir = Path(debug_dir)
         self.on_log = on_log or print
+        self.retry_mouse_region = retry_mouse_region
 
     def run_step(self, step_id: str | int, *, save_preview: bool = True) -> StepRunResult:
         step = self.step(step_id)
@@ -68,9 +70,11 @@ class StepRunner:
         try:
             located = self._execute_step(step)
         except Exception:
-            moved = self.automation.displace_mouse(100, -100)
-            if moved:
-                self.on_log(f"{step.id}: mouse displaced by (100, -100), retrying once.")
+            moved_to = self._move_mouse_for_retry()
+            if moved_to is not None:
+                self.on_log(
+                    f"{step.id}: mouse moved to retry region {moved_to}, retrying once."
+                )
             else:
                 self.on_log(f"{step.id}: retrying once after recognition failure.")
             try:
@@ -94,7 +98,7 @@ class StepRunner:
                 preview_path=preview_path,
                 elapsed_ms=elapsed_ms,
             )
-            self.on_log(f"{step.id}: ok after mouse-displace retry")
+            self.on_log(f"{step.id}: ok after mouse retry-region retry")
             self.on_log(result.summary)
             self.on_log(_blue(f"{step.id}: elapsed={elapsed_ms:.1f} ms"))
             if preview_path is not None:
@@ -136,6 +140,17 @@ class StepRunner:
             self.on_log(f"{step.id}: failure_preview={preview_path}")
         self.on_log(_blue(f"{step.id}: elapsed={elapsed_ms:.1f} ms"))
         raise RuntimeError(f"{exc} Preview: {preview_path}") from exc
+
+    def _move_mouse_for_retry(self) -> tuple[int, int] | None:
+        if self.retry_mouse_region is None:
+            return None
+        move_to_region = getattr(self.automation, "move_to_region", None)
+        if callable(move_to_region):
+            try:
+                return move_to_region(self.retry_mouse_region)
+            except Exception:
+                return None
+        return None
 
     def run_all(self, *, stop_on_failure: bool = True) -> list[StepRunResult]:
         results: list[StepRunResult] = []

@@ -26,6 +26,7 @@ run_count = 10
 game_start_to_war3_switch_delay_ms = 10000
 game_load_after_war3_switch_delay_ms = 25000
 difficulty_image = "难度49_4.png"
+retry_mouse_region = "8.88%,61.45%,12.43%,11.88%"
 after_difficulty_delay_ms = 3500
 after_tower_delay_ms = 2000
 card_pick_delay_ms = 1000
@@ -85,6 +86,12 @@ type = "image"
 exposed = true
 group = "游戏开始"
 description = "默认使用难度 49 图片；外部程序可传模板图片文件名、相对路径或绝对路径。"
+
+[param_meta.retry_mouse_region]
+label = "失败重试鼠标区域"
+type = "region"
+group = "基础"
+description = "图片识别失败后，先把鼠标移动到这个窗口百分比区域中心，再重试一次。"
 
 [param_meta.after_difficulty_delay_ms]
 label = "选择难度后延迟"

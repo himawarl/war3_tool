@@ -27,6 +27,7 @@ from scripts.image_step_runner import (
     _int_or_default,
     _parse_param_overrides,
     _process_exists_by_name,
+    _retry_mouse_region,
     _resolve_hwnd,
     _run_flow_actions,
     _flow_rules,
@@ -611,7 +612,12 @@ def _run_action_flow(
     if params:
         printable = ", ".join(f"{key}={value}" for key, value in sorted(params.items()))
         print(f"[params] {printable}")
-    runner = StepRunner(automation, list(steps.values()), debug_dir=debug_dir)
+    runner = StepRunner(
+        automation,
+        list(steps.values()),
+        debug_dir=debug_dir,
+        retry_mouse_region=_retry_mouse_region(params, flow_config),
+    )
 
     window_context = {
         **initial_window_context,

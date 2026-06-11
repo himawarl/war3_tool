@@ -335,6 +335,26 @@ class ImageAutomation:
         self.input_controller.move_to(result.screen_center)
         return result
 
+    def move_to_region(self, region: SearchRegion) -> Point:
+        sources = self.sources()
+        if not sources:
+            raise RuntimeError("No source image available for region move.")
+        source = sources[0]
+        left, top, width, height = region.to_rect(source.size)
+        point = (
+            source.origin[0] + left + width // 2,
+            source.origin[1] + top + height // 2,
+        )
+        self.input_controller.move_to(point)
+        return point
+
+    def scroll(self, amount: int) -> None:
+        scroll = getattr(self.input_controller, "scroll", None)
+        if callable(scroll):
+            scroll(int(amount))
+            return
+        raise RuntimeError("Input controller does not support mouse scrolling.")
+
     def type_text(self, text: str) -> None:
         if self.hwnd is not None and self.background_click:
             if _windows_post_text(self._target_hwnd(), text):
@@ -492,6 +512,9 @@ class _LocalInputController:
         if sys.platform == "win32" and _windows_set_cursor_pos(point):
             return
         self._mouse.position = point
+
+    def scroll(self, amount: int) -> None:
+        self._mouse.scroll(0, int(amount))
 
     def current_position(self) -> Point | None:
         if sys.platform == "win32":

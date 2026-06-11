@@ -12,6 +12,7 @@ from pathlib import Path
 from war3_tool.automation import (
     AutomationStep,
     ImageAutomation,
+    SearchRegion,
     SourceFrame,
     StepRunner,
     step_from_toml,
@@ -40,6 +41,7 @@ SCHEDULE_ACTION_TYPES = {"schedule", "scheduled", "schedule_step", "scheduled_st
 TIME_ANCHOR_SET_ACTION_TYPES = {"set_time_anchor", "time_anchor", "mark_time_anchor"}
 TIME_ANCHOR_WAIT_ACTION_TYPES = {"wait_time_anchor", "wait_anchor", "await_time_anchor"}
 LOOP_STEP_ACTION_TYPES = {"loop_step", "retry_step", "wait_step"}
+SCROLL_ACTION_TYPES = {"scroll", "mouse_scroll", "wheel"}
 RETRY_STEP_WITH_RECOVERY_ACTION_TYPES = {
     "retry_step_with_recovery",
     "recover_step",
@@ -156,7 +158,12 @@ def main() -> None:
         if params:
             printable = ", ".join(f"{key}={value}" for key, value in sorted(params.items()))
             print(f"[params] {printable}")
-        runner = StepRunner(automation, list(steps.values()), debug_dir=Path(args.debug_dir))
+        runner = StepRunner(
+            automation,
+            list(steps.values()),
+            debug_dir=Path(args.debug_dir),
+            retry_mouse_region=_retry_mouse_region(params, flow_config),
+        )
         _run_flow_actions(
             automation,
             runner,
@@ -867,7 +874,11 @@ def _run_flow_actions(
             else _action_delay_ms(action, default_delay_ms)
         )
         repeat_value = action.get("repeat", action.get("times", 1))
-        if action_type in LOOP_STEP_ACTION_TYPES | RETRY_STEP_WITH_RECOVERY_ACTION_TYPES:
+        if action_type in (
+            LOOP_STEP_ACTION_TYPES
+            | RETRY_STEP_WITH_RECOVERY_ACTION_TYPES
+            | SCROLL_ACTION_TYPES
+        ):
             repeat_value = action.get("repeat", 1)
         repeat = max(1, int(repeat_value))
         if repeat > 1:
@@ -1080,6 +1091,41 @@ def _run_flow_action_once(
         text = str(action.get("value") or "")
         print(f"[flow] {label}: text len={len(text)}")
         automation.type_text(text)
+    elif action_type in {"move_region", "mouse_move_region", "move_to_region"}:
+        region_text = str(action.get("region") or action.get("value") or "").strip()
+        if not region_text:
+            raise ValueError(f"Missing region for flow action {action_index}")
+        point = automation.move_to_region(_search_region_from_text(region_text))
+        print(f"[flow] {label}: move region {region_text} -> {point}")
+    elif action_type in SCROLL_ACTION_TYPES:
+        amount = _int_or_default(
+            action.get("amount"),
+            action.get("dy"),
+            action.get("value"),
+            default=-1,
+        )
+        count = max(
+            1,
+            _int_or_default(
+                action.get("count"),
+                action.get("scroll_count"),
+                action.get("times"),
+                default=1,
+            ),
+        )
+        interval_ms = max(
+            0,
+            _int_or_default(
+                action.get("interval_ms"),
+                action.get("scroll_interval_ms"),
+                default=default_delay_ms,
+            ),
+        )
+        print(f"[flow] {label}: scroll {amount} x {count}, interval={interval_ms} ms")
+        for scroll_index in range(count):
+            automation.scroll(amount)
+            if scroll_index < count - 1 and interval_ms > 0:
+                time.sleep(interval_ms / 1000)
     elif action_type == "combo":
         keys = action.get("keys") or action.get("key") or []
         if isinstance(keys, str):
@@ -1155,6 +1201,7 @@ def _run_flow_action_once(
                         [step],
                         debug_dir=runner.debug_dir,
                         on_log=runner.on_log,
+                        retry_mouse_region=runner.retry_mouse_region,
                     ).run_step(step.id)
             except RuntimeError as exc:
                 last_error = exc
@@ -1251,6 +1298,7 @@ def _run_flow_action_once(
                     [step],
                     debug_dir=runner.debug_dir,
                     on_log=runner.on_log,
+                    retry_mouse_region=runner.retry_mouse_region,
                 ).run_step(step.id)
             remember_key = str(
                 action.get("remember_match_as")
@@ -1317,6 +1365,7 @@ def _run_flow_action_once(
             list(nested_steps.values()),
             debug_dir=runner.debug_dir,
             on_log=runner.on_log,
+            retry_mouse_region=_retry_mouse_region(nested_params, nested_config),
         )
         nested_window_context = dict(window_context)
         if nested_config.get("pname"):
@@ -1844,6 +1893,31 @@ def _parse_rect(value: str) -> tuple[int, int, int, int]:
     if len(parts) != 4:
         raise ValueError("region must be x,y,width,height")
     return (parts[0], parts[1], max(1, parts[2]), max(1, parts[3]))
+
+
+def _search_region_from_text(value: str) -> SearchRegion:
+    parts = [part.strip() for part in value.split(",") if part.strip()]
+    if len(parts) != 4:
+        raise ValueError("region must be x,y,width,height")
+    if any(part.endswith("%") for part in parts):
+        values = [float(part.rstrip("%")) for part in parts]
+        return SearchRegion.percent(values[0], values[1], values[2], values[3])
+    values = [int(float(part)) for part in parts]
+    return SearchRegion.pixels(values[0], values[1], max(1, values[2]), max(1, values[3]))
+
+
+def _retry_mouse_region(params: dict[str, str], flow_config: dict) -> SearchRegion | None:
+    value = (
+        params.get("retry_mouse_region")
+        or params.get("mouse_retry_region")
+        or flow_config.get("retry_mouse_region")
+        or flow_config.get("mouse_retry_region")
+        or ""
+    )
+    value = str(value).strip()
+    if not value:
+        return None
+    return _search_region_from_text(value)
 
 
 if __name__ == "__main__":

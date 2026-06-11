@@ -37,6 +37,9 @@ class _FakeInputController:
         self.position = point
         self.events.append(f"move@{point}")
 
+    def scroll(self, amount: int) -> None:
+        self.events.append(f"scroll:{amount}")
+
     def current_position(self) -> tuple[int, int]:
         return self.position
 
@@ -115,6 +118,22 @@ def test_image_automation_skips_debug_preview_when_frozen(
 
     assert client.save_preview(result, preview_path) is None
     assert not preview_path.exists()
+
+
+def test_image_automation_moves_to_region_center_and_scrolls() -> None:
+    np = pytest.importorskip("numpy")
+    image = np.zeros((200, 300, 3), dtype=np.uint8)
+    input_controller = _FakeInputController()
+    client = ImageAutomation(
+        input_controller=input_controller,
+        source_provider=lambda: [SourceFrame(image=image, origin=(1000, 500), method="test")],
+    )
+
+    point = client.move_to_region(SearchRegion.percent(10, 20, 40, 50))
+    client.scroll(-1)
+
+    assert point == (1090, 590)
+    assert input_controller.events == ["move@(1090, 590)", "scroll:-1"]
 
 
 def test_image_automation_clicks_screen_center(tmp_path: Path) -> None:
@@ -366,7 +385,7 @@ def test_step_runner_runs_only_requested_step(tmp_path: Path) -> None:
     assert controller.events == []
 
 
-def test_step_runner_displaces_mouse_and_retries_once(tmp_path: Path) -> None:
+def test_step_runner_moves_mouse_to_retry_region_and_retries_once(tmp_path: Path) -> None:
     np = pytest.importorskip("numpy")
     target = TemplateTarget(
         name="target",
@@ -397,9 +416,11 @@ def test_step_runner_displaces_mouse_and_retries_once(tmp_path: Path) -> None:
             self.events.append(f"{button}@{located.screen_center}:{settle_ms}")
             return located
 
-        def displace_mouse(self, dx: int = 100, dy: int = -100) -> bool:
-            self.events.append(f"displace@({dx}, {dy})")
-            return True
+        def move_to_region(self, region: SearchRegion) -> tuple[int, int]:
+            rect = region.to_rect((1000, 1000))
+            point = (rect[0] + rect[2] // 2, rect[1] + rect[3] // 2)
+            self.events.append(f"move_region@{point}")
+            return point
 
         def save_preview(self, _located: LocatedImage, path: Path) -> Path:
             return path
@@ -410,12 +431,13 @@ def test_step_runner_displaces_mouse_and_retries_once(tmp_path: Path) -> None:
         [AutomationStep(id="click_target", target=target, action=STEP_CLICK)],
         debug_dir=tmp_path / "debug",
         on_log=lambda _message: None,
+        retry_mouse_region=SearchRegion.percent(8.88, 61.45, 12.43, 11.88),
     )
 
     result = runner.run_step("click_target", save_preview=False)
 
     assert result.ok
-    assert client.events == ["displace@(100, -100)", "left@(15, 26):None"]
+    assert client.events == ["move_region@(151, 673)", "left@(15, 26):None"]
 
 
 def test_step_runner_passes_click_settle_ms(tmp_path: Path) -> None:

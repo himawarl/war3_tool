@@ -14,6 +14,7 @@ from scripts.image_step_runner import _FlowRuntime, _run_flow_actions  # noqa: E
 from war3_tool.automation import (  # noqa: E402
     FindOptions,
     ImageAutomation,
+    SearchRegion,
     SourceFrame,
     TemplateTarget,
 )
@@ -27,6 +28,15 @@ class _FakeAutomation:
 
     def press_key(self, key: str) -> None:
         self.events.append(f"key:{key}")
+
+    def move_to_region(self, region: SearchRegion) -> tuple[int, int]:
+        rect = region.to_rect((1000, 1000))
+        point = (rect[0] + rect[2] // 2, rect[1] + rect[3] // 2)
+        self.events.append(f"move_region:{point}")
+        return point
+
+    def scroll(self, amount: int) -> None:
+        self.events.append(f"scroll:{amount}")
 
 
 class _FakeRunner:
@@ -142,6 +152,56 @@ def test_process_exists_action_can_jump(monkeypatch: pytest.MonkeyPatch, tmp_pat
     )
 
     assert automation.events == ["key:b"]
+
+
+def test_move_region_and_scroll_are_single_flow_actions(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    automation = _FakeAutomation()
+    sleeps: list[float] = []
+    monkeypatch.setattr(image_step_runner.time, "sleep", lambda seconds: sleeps.append(seconds))
+
+    _run_flow_actions(
+        automation,
+        _FakeRunner(),
+        {},
+        [
+            {
+                "type": "move_region",
+                "region": "33.82%,15.15%,31.32%,71.88%",
+                "delay_ms": 0,
+            },
+            {
+                "type": "scroll",
+                "amount": -1,
+                "times": 6,
+                "interval_ms": 80,
+                "delay_ms": 0,
+            },
+            {
+                "type": "key",
+                "key": "a",
+            },
+        ],
+        {},
+        {},
+        default_delay_ms=0,
+        template_dir=tmp_path,
+        flow_dir=tmp_path,
+    )
+
+    assert automation.events == [
+        "move_region:(494, 511)",
+        "scroll:-1",
+        "scroll:-1",
+        "scroll:-1",
+        "scroll:-1",
+        "scroll:-1",
+        "scroll:-1",
+        "key:a",
+    ]
+    assert sleeps == [0.08, 0.08, 0.08, 0.08, 0.08]
 
 
 def test_loop_step_stops_after_first_success(
