@@ -336,17 +336,36 @@ class ImageAutomation:
         return result
 
     def move_to_region(self, region: SearchRegion) -> Point:
+        point = self.region_center(region)
+        self.input_controller.move_to(point)
+        return point
+
+    def click_region(
+        self,
+        region: SearchRegion,
+        *,
+        button: str = "left",
+        settle_ms: int | None = None,
+    ) -> Point:
+        point = self.region_center(region)
+        if self.hwnd is not None and self.background_click:
+            hwnd = self._target_hwnd()
+            if not _windows_post_click(hwnd, point, button):
+                raise RuntimeError(f"Background region click failed for hwnd 0x{hwnd:X}")
+            return point
+        self.input_controller.click(point, button, settle_ms=settle_ms)
+        return point
+
+    def region_center(self, region: SearchRegion) -> Point:
         sources = self.sources()
         if not sources:
-            raise RuntimeError("No source image available for region move.")
+            raise RuntimeError("No source image available for region center.")
         source = sources[0]
         left, top, width, height = region.to_rect(source.size)
-        point = (
+        return (
             source.origin[0] + left + width // 2,
             source.origin[1] + top + height // 2,
         )
-        self.input_controller.move_to(point)
-        return point
 
     def scroll(self, amount: int) -> None:
         scroll = getattr(self.input_controller, "scroll", None)

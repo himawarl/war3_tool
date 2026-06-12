@@ -69,6 +69,7 @@ class MapEditorPanel(QWidget):
         self._output_root = QLineEdit(str(DEFAULT_OUTPUT_ROOT))
         self._unlock_mall = QCheckBox("解除商城限制")
         self._unlock_map_level = QCheckBox("解除地图等级限制")
+        self._unlock_platform = QCheckBox("解除平台验证")
         self._map_level = QSpinBox()
         self._mall_count = QSpinBox()
         self._progress = QProgressBar()
@@ -116,6 +117,7 @@ class MapEditorPanel(QWidget):
 
         self._unlock_mall.setChecked(True)
         self._unlock_map_level.setChecked(True)
+        self._unlock_platform.setChecked(True)
         self._map_level.setRange(1, 65535)
         self._map_level.setValue(DEFAULT_UNLOCK_LEVEL)
         self._mall_count.setRange(1, 65535)
@@ -123,6 +125,7 @@ class MapEditorPanel(QWidget):
 
         options = QFormLayout()
         options.setContentsMargins(0, 0, 0, 0)
+        options.addRow("", self._unlock_platform)
         options.addRow("", self._unlock_mall)
         options.addRow("商城道具数量", self._mall_count)
         options.addRow("", self._unlock_map_level)
@@ -287,7 +290,11 @@ class MapEditorPanel(QWidget):
         if not self._paths:
             QMessageBox.information(self, "没有地图", "请先选择至少一个 .w3x/.w3m 地图文件。")
             return
-        if not self._unlock_mall.isChecked() and not self._unlock_map_level.isChecked():
+        if (
+            not self._unlock_platform.isChecked()
+            and not self._unlock_mall.isChecked()
+            and not self._unlock_map_level.isChecked()
+        ):
             QMessageBox.warning(self, "没有改图选项", "请至少选择一个需要解除的限制。")
             return
 
@@ -303,6 +310,7 @@ class MapEditorPanel(QWidget):
             options=PatchOptions(
                 unlock_mall=self._unlock_mall.isChecked(),
                 unlock_map_level=self._unlock_map_level.isChecked(),
+                unlock_platform=self._unlock_platform.isChecked(),
                 map_level=self._map_level.value(),
                 mall_item_count=self._mall_count.value(),
             ),

@@ -38,6 +38,7 @@ WAR3_SCRIPT_NAMES = (
 class PatchOptions:
     unlock_mall: bool = True
     unlock_map_level: bool = True
+    unlock_platform: bool = True
     map_level: int = DEFAULT_UNLOCK_LEVEL
     mall_item_count: int = DEFAULT_MALL_ITEM_COUNT
 
@@ -151,7 +152,7 @@ class LuaPatchReader:
 
         code_count = self.varuint()
         code_offset = self.pos
-        self.read(code_count * self.size_instruction)
+        code = [self.u32() for _ in range(code_count)]
 
         constants_count = self.varuint()
         constants = [self.read_constant() for _ in range(constants_count)]
@@ -172,6 +173,7 @@ class LuaPatchReader:
             numparams=numparams,
             code_count=code_count,
             code_offset=code_offset,
+            code=code,
             constants=constants,
         )
 
@@ -217,12 +219,34 @@ class LuaPatchReader:
         numparams: int,
         code_count: int,
         code_offset: int,
+        code: list[int],
         constants: list[object],
     ) -> None:
-        if code_count < 2 or "_handle" not in constants:
-            return
         constant_set = {value for value in constants if isinstance(value, str)}
         target = f"{path}:{linedefined}-{lastlinedefined}"
+
+        if self.options.unlock_platform and is_platform_detector_proto(
+            numparams=numparams,
+            code_count=code_count,
+            code=code,
+            constants=constants,
+        ):
+            self.patch_return_bool(code_offset, True)
+            self.changes.append(PatchChange("lua_platform_detector", target, "平台检测恒为 true"))
+            return
+
+        if self.options.unlock_platform and is_platform_failure_proto(
+            constant_set=constant_set,
+            code_count=code_count,
+        ):
+            self.patch_return0(code_offset)
+            self.changes.append(
+                PatchChange("lua_platform_failure_noop", target, "平台失败退出回调已禁用")
+            )
+            return
+
+        if code_count < 2 or "_handle" not in constants:
+            return
 
         if (
             self.options.unlock_map_level
@@ -270,8 +294,39 @@ class LuaPatchReader:
         self.write_instruction(code_offset, encode_i_abc(op, 1, 0, 0))
         self.write_instruction(code_offset + 4, encode_i_abc("RETURN1", 1, 2, 0))
 
+    def patch_return0(self, code_offset: int) -> None:
+        self.write_instruction(code_offset, encode_i_abc("RETURN0", 0, 1, 0))
+
     def write_instruction(self, offset: int, raw: int) -> None:
         self.data[offset : offset + 4] = struct.pack("<I", raw)
+
+
+def is_platform_detector_proto(
+    *,
+    numparams: int,
+    code_count: int,
+    code: list[int],
+    constants: list[object],
+) -> bool:
+    return (
+        numparams == 1
+        and code_count == 8
+        and not constants
+        and [OPCODES_54[raw & 0x7F] for raw in code]
+        == ["GETUPVAL", "GETTABLE", "EQI", "JMP", "LFALSESKIP", "LOADTRUE", "RETURN1", "RETURN0"]
+    )
+
+
+def is_platform_failure_proto(*, constant_set: set[str], code_count: int) -> bool:
+    return (
+        code_count >= 8
+        and {"[MlsError]启动失败:", "RemoveProcess"} & constant_set
+        and (
+            "存档读取失败！！！！！！" in constant_set
+            or "本局存档读取失败啦\n请重新开始游戏\n二十秒后自动退出" in constant_set
+            or "RemoveProcess" in constant_set
+        )
+    )
 
 
 def encode_i_abc(op_name: str, a: int, b: int = 0, c: int = 0, k: int = 0) -> int:
@@ -313,6 +368,20 @@ def patch_jass_script(text: str, options: PatchOptions) -> tuple[str, list[Patch
     changes: list[PatchChange] = []
     patched = text
 
+    if options.unlock_platform:
+        patched, platform_changes = patch_jass_boolean_returns(
+            patched,
+            {
+                "DzAPI_Map_IsRPGLobby": True,
+                "DzAPI_Map_IsRPGQuickMatch": True,
+                "DzAPI_Map_IsMapTest": True,
+                "DzAPI_Map_IsPlatformVIP": True,
+                "DzAPI_Map_IsRedVIP": True,
+                "DzAPI_Map_IsBlueVIP": True,
+            },
+        )
+        changes.extend(platform_changes)
+
     if options.unlock_mall:
         patched, count = re.subn(
             r"(function\s+DzAPI_Map_GetMallItemCount\s+takes\s+player\s+whichPlayer,\s*string\s+key\s+returns\s+integer\s*)"
@@ -339,6 +408,32 @@ def patch_jass_script(text: str, options: PatchOptions) -> tuple[str, list[Patch
         if count:
             changes.append(PatchChange("jass_mall_consume", "war3map.j", "商城道具消耗恒为 true"))
 
+    return patched, changes
+
+
+def patch_jass_boolean_returns(
+    text: str,
+    replacements: dict[str, bool],
+) -> tuple[str, list[PatchChange]]:
+    changes: list[PatchChange] = []
+    patched = text
+    for function_name, value in replacements.items():
+        replacement = "return true" if value else "return false"
+        pattern = (
+            rf"(function\s+{re.escape(function_name)}\s+takes\b[^\r\n]*"
+            rf"\s+returns\s+boolean\s*)"
+            rf"(return\s+RequestExtraBooleanData\([^\r\n]*\))"
+        )
+        patched, count = re.subn(
+            pattern,
+            lambda match, replacement=replacement: match.group(1)
+            + _same_length_return(match.group(2), replacement),
+            patched,
+        )
+        if count:
+            changes.append(
+                PatchChange("jass_platform_boolean", "war3map.j", f"{function_name} 恒为 {value}")
+            )
     return patched, changes
 
 
@@ -393,7 +488,7 @@ def patch_map(
         )
 
     # Re-open after binary Lua patches so named-file reads see the copied map state.
-    Path(output_path).write_bytes(archive_data)
+    write_binary_file(output_path, archive_data)
     mpq = MPQ(str(output_path))
     archive_data = bytearray(mpq.data)
 
@@ -420,7 +515,7 @@ def patch_map(
             for change in changes
         )
 
-    Path(output_path).write_bytes(archive_data)
+    write_binary_file(output_path, archive_data)
     return summary
 
 
@@ -461,6 +556,21 @@ def should_scan_block(file_size: int, flags: int, max_size: int = 4_000_000) -> 
     return not flags & MPQ_FILE_ENCRYPTED
 
 
+def write_binary_file(
+    path: str | Path,
+    data: bytes | bytearray,
+    chunk_size: int = 16 * 1024 * 1024,
+) -> None:
+    path = Path(path)
+    mode = "r+b" if path.exists() else "w+b"
+    with path.open(mode) as handle:
+        handle.seek(0)
+        view = memoryview(data)
+        for offset in range(0, len(view), chunk_size):
+            handle.write(view[offset : offset + chunk_size])
+        handle.truncate()
+
+
 def write_payload_in_place(
     mpq: MPQ,
     archive_data: bytearray,
@@ -491,7 +601,7 @@ def build_single_unit_block(payload: bytes, flags: int, allocated_size: int) -> 
     if flags & MPQ_FILE_IMPLODE and not flags & MPQ_FILE_COMPRESS:
         raise ValueError("PKWARE implode MPQ blocks are not writable")
     if flags & MPQ_FILE_COMPRESS:
-        compressed = b"\x02" + zlib.compress(payload, level=9)
+        compressed = zlib_compress_best(payload)
         block_data = compressed if len(compressed) < len(payload) else payload
     else:
         block_data = payload
@@ -508,7 +618,7 @@ def build_sector_block(payload: bytes, block_size: int, allocated_size: int) -> 
 
     for index in range(sector_count):
         sector = payload[index * block_size : (index + 1) * block_size]
-        compressed = b"\x02" + zlib.compress(sector, level=9)
+        compressed = zlib_compress_best(sector)
         encoded = compressed if len(compressed) < len(sector) else sector
         sectors.extend(encoded)
         offsets.append(table_len + len(sectors))
@@ -519,12 +629,16 @@ def build_sector_block(payload: bytes, block_size: int, allocated_size: int) -> 
     return block_data.ljust(allocated_size, b"\0")
 
 
+def zlib_compress_best(payload: bytes) -> bytes:
+    return min((b"\x02" + zlib.compress(payload, level=level) for level in range(1, 10)), key=len)
+
+
 def unique_output_path(output_root: Path, source_path: Path) -> Path:
-    base = output_root / f"{source_path.stem}_改图{source_path.suffix}"
+    base = output_root / f"{source_path.stem}_patched{source_path.suffix}"
     if not base.exists():
         return base
     for index in range(2, 1000):
-        candidate = output_root / f"{source_path.stem}_改图_{index}{source_path.suffix}"
+        candidate = output_root / f"{source_path.stem}_patched_{index}{source_path.suffix}"
         if not candidate.exists():
             return candidate
     raise FileExistsError(f"无法生成输出文件名: {output_root}")

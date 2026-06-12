@@ -204,6 +204,72 @@ def test_move_region_and_scroll_are_single_flow_actions(
     assert sleeps == [0.08, 0.08, 0.08, 0.08, 0.08]
 
 
+def test_click_region_step_clicks_step_region_center(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    np = pytest.importorskip("numpy")
+    image = np.zeros((40, 100, 3), dtype=np.uint8)
+    controller = _FakeInputController()
+    automation = ImageAutomation(
+        input_controller=controller,
+        source_provider=lambda: [SourceFrame(image=image, origin=(0, 0), method="test")],
+    )
+    target = TemplateTarget(
+        name="slot",
+        image_path=tmp_path / "target.png",
+        region=SearchRegion.percent(0, 0, 50, 100),
+        options=FindOptions(threshold=0.95, timeout_s=0),
+    )
+    class _FoundRunner:
+        debug_dir = Path("debug")
+        retry_mouse_region = None
+
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def on_log(self, _message: str) -> None:
+            return
+
+        def run_step(self, step_name: str) -> object:
+            self.calls.append(step_name)
+            return SimpleNamespace(
+                ok=True,
+                located=SimpleNamespace(match=SimpleNamespace(confidence=1.0)),
+            )
+
+    runner = _FoundRunner()
+    monkeypatch.setattr(image_step_runner, "StepRunner", lambda *_args, **_kwargs: runner)
+
+    _run_flow_actions(
+        automation,
+        runner,
+        {
+            "slot": SimpleNamespace(
+                id="slot",
+                target=target,
+                action="click",
+                button="left",
+                click_settle_ms=None,
+            )
+        },
+        [
+            {
+                "type": "click_region_step",
+                "step": "slot",
+            }
+        ],
+        {},
+        {},
+        default_delay_ms=0,
+        template_dir=tmp_path,
+        flow_dir=tmp_path,
+    )
+
+    assert runner.calls == ["slot"]
+    assert controller.events == ["left@(25, 20):None"]
+
+
 def test_loop_step_stops_after_first_success(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -534,7 +600,7 @@ def test_wanjie_equipment_select_uses_rule_priority(tmp_path: Path) -> None:
         ],
     )
 
-    assert controller.events == ["left@(74, 14):None"]
+    assert controller.events == ["left@(75, 20):None"]
 
 
 def test_wanjie_equipment_select_requires_combined_rules(tmp_path: Path) -> None:
@@ -598,4 +664,4 @@ def test_wanjie_equipment_select_requires_combined_rules(tmp_path: Path) -> None
         ],
     )
 
-    assert controller.events == ["left@(74, 14):None"]
+    assert controller.events == ["left@(75, 20):None"]

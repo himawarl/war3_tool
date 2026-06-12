@@ -1277,7 +1277,14 @@ def _run_flow_action_once(
         if policy == "goto" and target:
             return {"goto": target}
         return None
-    elif action_type in {"click_step", "find_step", "move_step", "step"}:
+    elif action_type in {
+        "click_step",
+        "find_step",
+        "move_step",
+        "click_region_step",
+        "click_region_center_step",
+        "step",
+    }:
         step_name = str(action.get("step") or "").strip()
         if step_name not in steps:
             raise KeyError(f"Unknown flow step: {step_name}")
@@ -1287,6 +1294,8 @@ def _run_flow_action_once(
             step = _step_with_action(step, "find")
         elif action_type == "move_step":
             step = _step_with_action(step, "move")
+        elif action_type in {"click_region_step", "click_region_center_step"}:
+            step = _step_with_action(step, "find")
         if action.get("click_settle_ms") is not None:
             step = _step_with_click_settle_ms(step, int(action["click_settle_ms"]))
         try:
@@ -1310,6 +1319,18 @@ def _run_flow_action_once(
             if remember_key:
                 padding = int(action.get("exclude_padding", 6))
                 automation.remember_match_exclusion(remember_key, result.located, padding=padding)
+            if action_type in {"click_region_step", "click_region_center_step"}:
+                if not result.ok:
+                    raise RuntimeError(
+                        f"Template not found for region click: {step_name}, "
+                        f"confidence={result.located.match.confidence:.3f}"
+                    )
+                point = automation.click_region(
+                    step.target.region,
+                    button=step.button,
+                    settle_ms=step.click_settle_ms,
+                )
+                print(f"[flow] {label}: clicked step region center {point}")
         except RuntimeError as exc:
             policy, target = _failure_policy(action)
             runner.on_log(f"[flow] {label}: step failed, policy={policy}: {exc}")
@@ -1698,6 +1719,7 @@ def _run_wanjie_equipment_select(
             continue
 
         chosen_side = _choose_equipment_side(left_score, right_score, tie_break)
+        chosen_region = left_region if chosen_side == "left" else right_region
         chosen_result = _best_equipment_match(enabled_rules, side_matches[chosen_side])
         if chosen_result is None:
             raise RuntimeError(f"No located image for chosen equipment side: {chosen_side}")
@@ -1706,10 +1728,11 @@ def _run_wanjie_equipment_select(
             f"[flow] {label}: round {round_index}, choose {chosen_side} by {chosen_rule}, "
             f"left={left_score}, right={right_score}"
         )
-        automation.click(
-            chosen_result.target,
+        point = automation.click_region(
+            _search_region_from_text(chosen_region),
             settle_ms=_optional_int(action.get("click_settle_ms")),
         )
+        print(f"[flow] {label}: round {round_index}, clicked {chosen_side} region center {point}")
         if select_delay_ms > 0:
             time.sleep(select_delay_ms / 1000)
 

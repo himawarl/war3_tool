@@ -106,8 +106,64 @@ def test_patch_lua_chunk_replaces_mall_item_check_with_true() -> None:
     assert code[1]["name"] == "RETURN1"
 
 
+def test_patch_lua_chunk_replaces_platform_detector_with_true() -> None:
+    chunk = _chunk(
+        _proto(
+            [],
+            numparams=1,
+            code=[
+                encode_i_abc("GETUPVAL", 1, 0, 0),
+                encode_i_abc("GETTABLE", 1, 1, 0),
+                encode_i_abc("EQI", 1, 127, 0),
+                encode_i_as_bx("JMP", 0, 1),
+                encode_i_abc("LFALSESKIP", 1, 0, 0),
+                encode_i_abc("LOADTRUE", 1, 0, 0),
+                encode_i_abc("RETURN1", 1, 2, 0),
+                encode_i_abc("RETURN0", 1, 1, 0),
+            ],
+        )
+    )
+
+    patched, changes = patch_lua_chunk(chunk, PatchOptions())
+    parsed = parse_chunk(patched)
+    code = parsed["proto"]["code"]
+
+    assert [change.kind for change in changes] == ["lua_platform_detector"]
+    assert code[0]["name"] == "LOADTRUE"
+    assert code[1]["name"] == "RETURN1"
+
+
+def test_patch_lua_chunk_disables_platform_failure_exit_callback() -> None:
+    chunk = _chunk(
+        _proto(
+            ["[MlsError]启动失败:", "存档读取失败！！！！！！"],
+            numparams=3,
+            code=[
+                encode_i_abc("GETTABUP", 3, 0, 0),
+                encode_i_abc("LOADK", 4, 0, 0),
+                encode_i_abc("CALL", 3, 3, 1),
+                encode_i_abc("GETTABUP", 3, 0, 1),
+                encode_i_abc("LOADK", 4, 1, 0),
+                encode_i_abc("CALL", 3, 3, 1),
+                encode_i_abc("CALL", 4, 1, 1),
+                encode_i_abc("RETURN0", 3, 1, 0),
+            ],
+        )
+    )
+
+    patched, changes = patch_lua_chunk(chunk, PatchOptions())
+    parsed = parse_chunk(patched)
+    code = parsed["proto"]["code"]
+
+    assert [change.kind for change in changes] == ["lua_platform_failure_noop"]
+    assert code[0]["name"] == "RETURN0"
+
+
 def test_patch_jass_script_keeps_original_length_for_in_place_mpq_patch() -> None:
     source = (
+        "function DzAPI_Map_IsRPGLobby takes nothing returns boolean\n"
+        "return RequestExtraBooleanData(40,null,null,null,false,0,0,0)\n"
+        "endfunction\n"
         "function DzAPI_Map_GetMallItemCount takes player whichPlayer,string key returns integer\n"
         "return RequestExtraIntegerData(41,whichPlayer,key,null,false,0,0,0)\n"
         "endfunction\n"
@@ -120,9 +176,13 @@ def test_patch_jass_script_keeps_original_length_for_in_place_mpq_patch() -> Non
     patched, changes = patch_jass_script(source, PatchOptions(mall_item_count=321))
 
     assert len(patched) == len(source)
-    assert "return 321" in patched
     assert "return true" in patched
-    assert [change.kind for change in changes] == ["jass_mall_item_count", "jass_mall_consume"]
+    assert "return 321" in patched
+    assert [change.kind for change in changes] == [
+        "jass_platform_boolean",
+        "jass_mall_item_count",
+        "jass_mall_consume",
+    ]
 
 
 def test_build_sector_block_round_trips_patched_payload() -> None:
