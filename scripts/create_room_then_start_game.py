@@ -195,6 +195,11 @@ def main() -> None:
                 close_process_name=str(workflow_control.get("close_process_before_room") or ""),
                 pre_room_confirm_steps=pre_room_confirm_steps,
                 retry_error_contains=_string_list(workflow_control.get("room_retry_error_contains")),
+                ready_check_count=_int_or_default(workflow_control.get("ready_check_count"), 1),
+                ready_check_interval_ms=_int_or_default(
+                    workflow_control.get("ready_check_interval_ms"),
+                    1000,
+                ),
             )
 
             runtime = _FlowRuntime()
@@ -241,18 +246,29 @@ def _ensure_room_ready(
     close_process_name: str,
     pre_room_confirm_steps: list[Path],
     retry_error_contains: list[str],
+    ready_check_count: int,
+    ready_check_interval_ms: int,
 ) -> ImageAutomation:
-    if _ready_step_visible(
-        automation,
-        ready_flow_path,
-        template_dir,
-        debug_dir=game_debug_dir,
-        flow_config=ready_flow_config,
-        ready_step_id=ready_step_id,
-        param_overrides=param_overrides,
-    ):
-        print("[chain] start game button is visible, skip room creation")
-        return automation
+    for attempt in range(1, max(1, ready_check_count) + 1):
+        if _ready_step_visible(
+            automation,
+            ready_flow_path,
+            template_dir,
+            debug_dir=game_debug_dir,
+            flow_config=ready_flow_config,
+            ready_step_id=ready_step_id,
+            param_overrides=param_overrides,
+            attempt=attempt,
+            total_attempts=max(1, ready_check_count),
+        ):
+            print("[chain] start game button is visible, skip room creation")
+            return automation
+        if attempt < max(1, ready_check_count) and ready_check_interval_ms > 0:
+            print(
+                "[chain] start game button not visible, "
+                f"retry ready check after {ready_check_interval_ms} ms"
+            )
+            time.sleep(ready_check_interval_ms / 1000)
     print("[chain] start game button not visible, create room")
     branch = _run_create_room_with_retry(
         automation,
@@ -514,6 +530,8 @@ def _ready_step_visible(
     flow_config: dict[str, str],
     ready_step_id: str,
     param_overrides: dict[str, str],
+    attempt: int = 1,
+    total_attempts: int = 1,
 ) -> bool:
     process_name = flow_config.get("pname", "")
     window_role = flow_config.get("window_role", "current")
@@ -540,8 +558,11 @@ def _ready_step_visible(
     ready_step = _load_ready_step(flow_path, template_dir, ready_step_id, param_overrides)
     result = automation.find(ready_step.target)
     preview_path = automation.save_preview(result, debug_dir / f"{ready_step_id}_probe.png")
+    prefix = f"{ready_step_id} probe"
+    if total_attempts > 1:
+        prefix = f"{prefix} {attempt}/{total_attempts}"
     print(
-        f"{ready_step_id} probe: "
+        f"{prefix}: "
         f"found={result.found}, confidence={result.match.confidence:.3f}, "
         f"center={result.screen_center}, preview={preview_path}"
     )
